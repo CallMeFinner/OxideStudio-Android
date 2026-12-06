@@ -2527,22 +2527,28 @@ impl Document {
     }
 
     pub fn rename(&mut self, r: Ref, name: &str) {
-        let Some(inst) = self.dom.get_by_ref_mut(r) else {
-            return;
-        };
-        if inst.name == name {
-            return;
-        }
-        let old = std::mem::replace(&mut inst.name, name.to_string());
-        self.push(
-            format!("Rename to {name}"),
-            vec![Change::Name {
+        self.rename_many(&[r], name);
+    }
+
+    pub fn rename_many(&mut self, refs: &[Ref], name: &str) {
+        let mut changes = Vec::new();
+        for &r in refs {
+            let Some(inst) = self.dom.get_by_ref_mut(r) else {
+                continue;
+            };
+            if inst.name == name {
+                continue;
+            }
+            let old = std::mem::replace(&mut inst.name, name.to_string());
+            changes.push(Change::Name {
                 r,
                 old,
                 new: name.into(),
-            }],
-            None,
-        );
+            });
+        }
+        if !changes.is_empty() {
+            self.push(format!("Rename to {name}"), changes, None);
+        }
     }
 
     /// Moves instances under a new parent. Refuses cycles, services and the root.
