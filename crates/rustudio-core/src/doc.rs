@@ -2510,14 +2510,18 @@ impl Document {
                 })
         });
         if let Some(inst) = self.dom.get_by_ref_mut(r) {
-            inst.properties.insert(name, value);
-            self.mark_prop(r, name);
+            if inst.properties.get(&name) != Some(&value) {
+                inst.properties.insert(name, value);
+                self.mark_prop(r, name);
+            }
         }
         if let Some((twin_name, twin_val)) = twin {
             let twin_ustr = ustr(twin_name);
             if let Some(inst) = self.dom.get_by_ref_mut(r) {
-                inst.properties.insert(twin_ustr, twin_val);
-                self.mark_prop(r, twin_ustr);
+                if inst.properties.get(&twin_ustr) != Some(&twin_val) {
+                    inst.properties.insert(twin_ustr, twin_val);
+                    self.mark_prop(r, twin_ustr);
+                }
             }
         }
     }

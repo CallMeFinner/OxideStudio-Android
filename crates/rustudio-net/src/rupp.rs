@@ -66,11 +66,12 @@ pub fn parse_header(d: &[u8]) -> Option<(usize, Option<(u8, [u8; 16])>)> {
     if hl < 4 || hl > d.len() {
         return None;
     }
+    let hdr = &d[..hl];
     let mut tok = None;
     let mut o = 4;
     while o + 2 <= hl {
-        let (t, l) = (d[o], d[o + 1] as usize);
-        let v = d.get(o + 2..o + 2 + l)?;
+        let (t, l) = (hdr[o], hdr[o + 1] as usize);
+        let v = hdr.get(o + 2..o + 2 + l)?;
         if t == TLV_TOKEN && l == 17 {
             let mut k = [0u8; 16];
             k.copy_from_slice(&v[1..]);

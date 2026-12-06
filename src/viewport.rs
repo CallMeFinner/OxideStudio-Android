@@ -1964,6 +1964,8 @@ impl Editor {
                         && pointer.is_some_and(|p| self.plugin_ui.core_pointer_over_interactive_or_opaque(p)))
                     || (!driving
                         && !self.plugins.is_idle()
+                        && (!self.virtual_mouse.has_active_touch()
+                            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed()))
                         && pointer.is_some_and(|p| self.plugin_touch_hits_adornment_cached(rect, p))),
                 joystick: joystick_zone,
                 joystick_touch: self.editor_joystick.active_touch(),

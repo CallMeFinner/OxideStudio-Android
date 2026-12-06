@@ -1484,7 +1484,13 @@ impl Editor {
                 plugin_ui.core.keyboard(ctx, doc);
                 plugin_ui.core_text_focus_visible =
                     plugin_ui.core.focused_textbox_wants_soft_keyboard(doc, Some(rect));
-                let events = std::mem::take(&mut plugin_ui.core.events);
+                let mut events = std::mem::take(&mut plugin_ui.core.events);
+                if !plugin_ui.core.pointer_over_sink() {
+                    events.retain(|ev| !matches!(
+                        ev,
+                        GuiEvent::Fire(_, "MouseMoved" | "InputChanged", _)
+                    ));
+                }
                 if !events.is_empty() {
                     plugin_ui.queue.push(In::Gui(events));
                     ctx.request_repaint();
@@ -2127,7 +2133,7 @@ pub(super) fn apply_plugin_ui_flush(
         fire_inputs(rt, flush.queue, flush.active_mouse, gui_service);
     }
     crate::play::game::step_smooth_scrolls(rt, flush.dt);
-    if had_queue || had_keys || mouse_changed {
+    if had_queue || had_keys || (mouse_changed && flush.active_mouse.is_some()) {
         rt.spawn_global("__rs_input_frame_end", vec![Value::Number(0.0)]);
     }
 }

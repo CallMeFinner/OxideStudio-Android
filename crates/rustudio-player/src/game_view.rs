@@ -1927,12 +1927,13 @@ impl Game {
     /// changed, and their neighbours, are re-meshed: round 21), the water as
     /// one see-through mesh.
     fn sync_terrain(&mut self) {
+        if self.renderer.is_none() || self.render_state.is_none() {
+            return;
+        }
         let terrain = self
             .doc
             .workspace()
             .and_then(|ws| self.doc.find_child(ws, "Terrain"));
-        // A Terrain Editor stroke hands its voxels and touched chunks over
-        // (no decode, no full compare).
         let brushed = self.terrain_brushed.take();
         let (voxels, brushed) = match brushed {
             Some((v, dirty, water)) => (Some(v), Some((dirty, water))),

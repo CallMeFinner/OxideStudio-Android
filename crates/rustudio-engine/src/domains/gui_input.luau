@@ -4065,14 +4065,14 @@ local function step_all(dt)
     if not edit then step_prompts() end
     G.profile_step(2, step_styles, style_rev, vw, vh, hover_sig)
     step_ui_buttons()
-    return styles_dirty
+    return (styles_dirty
         or next(playing_fx) ~= nil
         or next(tweening) ~= nil
         or active_drag ~= nil
         or hover_a ~= nil
         or press ~= nil
         or mouse_moved
-        or focused ~= nil
+        or focused ~= nil), (next(tracked.Adorn) ~= nil)
 end
 
 -- The Play server's plugin widgets (plugin_host/widgets_ui.rs, GUI
@@ -4103,12 +4103,12 @@ function M.ui_button(btn, down)
 end
 
 function M.step(dt)
-    local ok, res = xpcall(step_all, debug.traceback, dt)
+    local ok, res, track = xpcall(step_all, debug.traceback, dt)
     if not ok then
         log("error", "gui_input step: " .. tostring(res):gsub("\n", " | "))
-        return true
+        return true, true
     end
-    return res == true
+    return res == true, track == true
 end
 
 return M
