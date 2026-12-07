@@ -2202,6 +2202,7 @@ impl WorldGuiPass {
         let Some(up) = up else { return false };
         let _b = rustudio_core::bench::scope("fx_encode");
         let device = &rs.device;
+        if size[0] == 0 || size[1] == 0 { return false; }
         if self.fx_tex.as_ref().is_none_or(|(s, _)| *s != size) {
             let view = device
                 .create_texture(&wgpu::TextureDescriptor {

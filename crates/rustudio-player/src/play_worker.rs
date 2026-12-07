@@ -1182,6 +1182,9 @@ impl Game {
     }
 
     pub(crate) fn threaded_luau(&mut self, side: Side, code: &str, identity: u8) -> Option<String> {
+        if rustudio_engine::debugger::is_paused() {
+            return Some("Debugger is paused; resume before running Luau.".into());
+        }
         let edits = EditorEdits::take(self);
         let worker = self.play_thread.as_mut()?;
         worker.queue_edits(edits);
@@ -1198,6 +1201,9 @@ impl Game {
     /// first, as for a Luau command) and waits for its answer. None when
     /// Play isn't threaded or the worker is gone.
     pub(crate) fn on_play_worker<R: Send + 'static>(&mut self, f: impl FnOnce(&mut Game) -> R + Send + 'static) -> Option<R> {
+        if rustudio_engine::debugger::is_paused() {
+            return None;
+        }
         self.play_thread.as_ref()?;
         let edits = EditorEdits::take(self);
         let worker = self.play_thread.as_mut()?;

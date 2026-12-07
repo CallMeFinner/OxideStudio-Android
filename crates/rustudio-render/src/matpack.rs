@@ -1173,6 +1173,9 @@ pub fn ktx2_levels(d: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
         return Err("not a KTX2 file".into());
     }
     let (format, width, levels, scheme) = (u32_at(12)?, u32_at(20)?, u32_at(40)?.max(1), u32_at(44)?);
+    if width == 0 {
+        return Err("KTX2 width is 0".into());
+    }
     let block: fn(&[u8], &mut [[u8; 4]; 16]) = match format {
         131 | 132 => bc1_block,
         133 | 134 => bc1_alpha_block,
@@ -1282,7 +1285,12 @@ fn acr_level<'a>(levels: &'a [(u32, Vec<u8>)], size: u32) -> std::borrow::Cow<'a
     if let Some((_, px)) = levels.iter().find(|(s, _)| *s == size) {
         return std::borrow::Cow::Borrowed(px.as_slice());
     }
-    let (top, px) = &levels[0];
+    let Some((top, px)) = levels.first() else {
+        return std::borrow::Cow::Owned(vec![0u8; (size as usize).saturating_mul(size as usize).saturating_mul(4)]);
+    };
+    if *top == 0 {
+        return std::borrow::Cow::Owned(vec![0u8; (size as usize).saturating_mul(size as usize).saturating_mul(4)]);
+    }
     if size > *top {
         let k = (size / top) as usize;
         let mut out = vec![0u8; (size * size * 4) as usize];

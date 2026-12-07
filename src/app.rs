@@ -1236,6 +1236,7 @@ impl Editor {
         let read_origin = std::env::var_os("RUSTUDIO_PLACE_CONTEXT").is_none();
         let _ = std::thread::Builder::new()
             .name("local-place-open".into())
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let place = if read_origin {
                     worker_path
@@ -2413,7 +2414,12 @@ impl Editor {
                     for (i, n) in nodes.iter().enumerate() {
                         let mut p_ref = root_model;
                         let mut cur_p = n.parent;
+                        let mut steps = 0usize;
                         while let Some(pi) = cur_p {
+                            if steps >= nodes.len() {
+                                break;
+                            }
+                            steps += 1;
                             if let Some(Some(r)) = made.get(pi) {
                                 p_ref = *r;
                                 break;
@@ -6129,8 +6135,9 @@ impl RustudioApp {
         #[cfg(target_os = "android")]
         if let Some(cpu) = self.cpu_usage {
             let hz = if self.refresh_hz > 1.0 { self.refresh_hz } else { 60.0 };
+            let cpu_s = if cpu.is_finite() { cpu.clamp(0.0, 10.0) } else { 0.0 };
             crate::android::perf_hint::frame(
-                std::time::Duration::from_secs_f32(cpu.max(0.0)),
+                std::time::Duration::from_secs_f32(cpu_s),
                 std::time::Duration::from_secs_f32(1.0 / hz),
             );
         }
@@ -6859,10 +6866,15 @@ impl RustudioApp {
         // Activate the cached-viewport fast path on Frame 1 when a finger/pointer
         // starts dragging any dock separator or floating-window resize/title handle,
         // preventing a 1-frame Vulkan target reallocation stall.
-        let drag_origin_on_handle = ctx.input(|i| {
-            i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten()
-        }).is_some_and(|origin| self.ed.mobile_drag_rects.iter().any(|r| r.expand(4.0).contains(origin)));
-        if drag_origin_on_handle {
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let drag_origin_on_handle = primary_down
+            && ctx.input(|i| i.pointer.press_origin())
+                .is_some_and(|origin| self.ed.mobile_drag_rects.iter().any(|r| r.expand(4.0).contains(origin)));
+        if !primary_down {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), false);
+            });
+        } else if drag_origin_on_handle {
             ctx.data_mut(|d| {
                 d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), true);
             });
@@ -7104,14 +7116,23 @@ impl RustudioApp {
                         // without requiring the user to toggle Plugin Mode.
                         let raw = crate::plugin_host::widgets_ui::float_size(&tab)
                             .unwrap_or([dock_rect.width() * 0.72, dock_rect.height() * 0.48]);
-                        let size = egui::vec2(raw[0].max(220.0), raw[1].max(160.0))
-                            .min(dock_rect.size() - egui::vec2(12.0, 12.0));
-                        let at = dock_rect.center() - size / 2.0;
+                        let max_sz = if dock_rect.is_finite() {
+                            (dock_rect.size() - egui::vec2(12.0, 12.0)).max(egui::vec2(220.0, 160.0))
+                        } else {
+                            egui::vec2(420.0, 320.0)
+                        };
+                        let size = egui::vec2(raw[0].max(220.0), raw[1].max(160.0)).min(max_sz);
+                        let at = if dock_rect.is_finite() { dock_rect.center() - size / 2.0 } else { egui::pos2(40.0, 40.0) };
                         let title = self.ed.resolved_tab_title(&tab);
                         self.mobile_windows.open_or_focus_with_size(tab, title, dock_rect, Some(size), Some(at));
                     } else if let Some(size) = crate::plugin_host::widgets_ui::float_size(&tab) {
-                        let size = egui::vec2(size[0].max(60.0), size[1].max(40.0)).min(dock_rect.size() - egui::vec2(8.0, 8.0));
-                        let at = dock_rect.center() - size / 2.0;
+                        let max_sz = if dock_rect.is_finite() {
+                            (dock_rect.size() - egui::vec2(8.0, 8.0)).max(egui::vec2(60.0, 40.0))
+                        } else {
+                            egui::vec2(420.0, 320.0)
+                        };
+                        let size = egui::vec2(size[0].max(60.0), size[1].max(40.0)).min(max_sz);
+                        let at = if dock_rect.is_finite() { dock_rect.center() - size / 2.0 } else { egui::pos2(40.0, 40.0) };
                         let surface = self.dock.add_window(vec![tab]);
                         if let Some(w) = self.dock.get_window_state_mut(surface) {
                             w.set_position(at).set_size(size);
@@ -7567,10 +7588,15 @@ impl RustudioApp {
         self.ed.mobile_drag_rects.extend(sep_rects);
         self.ed.game.touch.zones.direct_drag.clear();
         self.ed.game.touch.zones.direct_drag.extend_from_slice(&self.ed.mobile_drag_rects);
-        let drag_origin_on_handle = ctx.input(|i| {
-            i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten()
-        }).is_some_and(|origin| self.ed.mobile_drag_rects.iter().any(|r| r.expand(4.0).contains(origin)));
-        if drag_origin_on_handle {
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let drag_origin_on_handle = primary_down
+            && ctx.input(|i| i.pointer.press_origin())
+                .is_some_and(|origin| self.ed.mobile_drag_rects.iter().any(|r| r.expand(4.0).contains(origin)));
+        if !primary_down {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), false);
+            });
+        } else if drag_origin_on_handle {
             ctx.data_mut(|d| {
                 d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), true);
             });
@@ -7604,11 +7630,17 @@ impl RustudioApp {
                 let open = want.unwrap_or(!is_open);
                 if open {
                     let title = self.ed.plugin_widget_title(n);
+                    let max_sz = if dock_rect.is_finite() {
+                        (dock_rect.size() - egui::vec2(8.0, 8.0)).max(egui::vec2(60.0, 40.0))
+                    } else {
+                        egui::vec2(420.0, 320.0)
+                    };
                     let init_size = crate::plugin_host::widgets_ui::float_size(&tab).map(|s| {
-                        egui::vec2(s[0].max(60.0), s[1].max(40.0))
-                            .min(dock_rect.size() - egui::vec2(8.0, 8.0))
+                        egui::vec2(s[0].max(60.0), s[1].max(40.0)).min(max_sz)
                     });
-                    let init_pos = init_size.map(|sz| dock_rect.center() - sz * 0.5);
+                    let init_pos = init_size.map(|sz| {
+                        if dock_rect.is_finite() { dock_rect.center() - sz * 0.5 } else { egui::pos2(40.0, 40.0) }
+                    });
                     self.mobile_windows.open_or_focus_with_size(tab, title, dock_rect, init_size, init_pos);
                 } else {
                     let id = crate::mobile_windows::window_id_for_tab(&tab);
@@ -7647,11 +7679,17 @@ impl RustudioApp {
         }
         for tab in docked_plugins {
             let title = self.ed.resolved_tab_title(&tab);
+            let max_sz = if dock_rect.is_finite() {
+                (dock_rect.size() - egui::vec2(8.0, 8.0)).max(egui::vec2(60.0, 40.0))
+            } else {
+                egui::vec2(420.0, 320.0)
+            };
             let init_size = crate::plugin_host::widgets_ui::float_size(&tab).map(|s| {
-                egui::vec2(s[0].max(60.0), s[1].max(40.0))
-                    .min(dock_rect.size() - egui::vec2(8.0, 8.0))
+                egui::vec2(s[0].max(60.0), s[1].max(40.0)).min(max_sz)
             });
-            let init_pos = init_size.map(|sz| dock_rect.center() - sz * 0.5);
+            let init_pos = init_size.map(|sz| {
+                if dock_rect.is_finite() { dock_rect.center() - sz * 0.5 } else { egui::pos2(40.0, 40.0) }
+            });
             self.mobile_windows.open_or_focus_with_size(tab, title, dock_rect, init_size, init_pos);
         }
 

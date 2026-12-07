@@ -528,7 +528,13 @@ impl SunShadows {
         let out = std::array::from_fn(|i| {
             let now = Drawn { cascade: cascades[i], scene };
             let stale_dyn = self.drawn_dyn[i] != dyn_gen;
-            let turn = moving && stale_dyn && [true, f % 2 == 0, f % 4 == 1, f % 8 == 3][i];
+            let turn = moving
+                && stale_dyn
+                && if cfg!(target_os = "android") {
+                    [f % 2 == 0, f % 4 == 1, f % 8 == 3, f % 16 == 7][i]
+                } else {
+                    [true, f % 2 == 0, f % 4 == 1, f % 8 == 3][i]
+                };
             let settle_flush = allow_settle && stale_dyn;
             let cam_dirty = self.drawn[i] != Some(now);
             let due = turn || settle_flush || cam_dirty;

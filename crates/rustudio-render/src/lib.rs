@@ -52,17 +52,22 @@ pub(crate) fn with_shader_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     if IN_SHADER_STACK.with(|c| c.get()) {
         return f();
     }
+    let cell = std::sync::Mutex::new(Some(f));
     std::thread::scope(|s| {
-        std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("android-shader".into())
             .stack_size(SHADER_STACK_SIZE)
             .spawn_scoped(s, || {
                 IN_SHADER_STACK.with(|c| c.set(true));
+                let f = cell.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
                 f()
-            })
-            .expect("spawn android-shader thread")
-            .join()
-            .unwrap_or_else(|e| std::panic::resume_unwind(e))
+            }) {
+            Ok(h) => h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            Err(_) => {
+                let f = cell.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
+                f()
+            }
+        }
     })
 }
 
