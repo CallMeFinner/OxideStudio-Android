@@ -1504,6 +1504,7 @@ impl MobileWindowManager {
                         }
                         if corner_resp.drag_started() || corner_resp.dragged() {
                             to_focus = Some(idx);
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("egui_dock_separator_dragged_this_frame"), true));
                             self.windows[idx].resize_by(corner_resp.drag_delta(), bounds, title_h);
                             self.preferred_height.insert(win_id.clone(), self.windows[idx].size[1]);
                         }
@@ -1524,6 +1525,7 @@ impl MobileWindowManager {
                             }
                             if right_resp.drag_started() || right_resp.dragged() {
                                 to_focus = Some(idx);
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("egui_dock_separator_dragged_this_frame"), true));
                                 self.windows[idx].resize_by(
                                     Vec2::new(right_resp.drag_delta().x, 0.0),
                                     bounds,
@@ -1548,6 +1550,7 @@ impl MobileWindowManager {
                             }
                             if bottom_resp.drag_started() || bottom_resp.dragged() {
                                 to_focus = Some(idx);
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("egui_dock_separator_dragged_this_frame"), true));
                                 self.windows[idx].resize_by(
                                     Vec2::new(0.0, bottom_resp.drag_delta().y),
                                     bounds,

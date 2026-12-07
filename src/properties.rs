@@ -1253,6 +1253,7 @@ impl Editor {
         // avoids O(rows * sel) DOM reads, String formatting, and 2x painter.text() per offscreen row.
         let is_editing_this = self.props.editing.as_ref().is_some_and(|e| e.0 == name);
         let is_expanded_fold = self.props.open_rows.contains(name)
+            || name == "CustomPhysicalProperties"
             || (name == "AudioContent" && matches!(class, "Sound" | "AudioPlayer") && !self.props.open_rows.contains("fold:AudioContent"));
         if !is_editing_this && !is_expanded_fold {
             let cur = p.ui.cursor();

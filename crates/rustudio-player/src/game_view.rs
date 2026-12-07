@@ -2562,38 +2562,38 @@ impl Game {
         }
         self.last_render_scale = scale;
         self.last_render_target = size;
-        let (globals, postfx, lights, shadows, sun_cascades) = {
-            let _l = rustudio_core::bench::scope("lighting");
-            self.frame_lighting(rrect)
-        };
-        // Studio's scene environment probe (env_probe.rs): the PBR
-        // technologies' 128 px indoor reflection cube.
-        // Skip on PowerVR to avoid per-frame CPU raycasts + cubemap convolution passes.
-        let no_env_probe = {
-            static NO_ENV_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *NO_ENV_PROBE.get_or_init(|| std::env::var_os("RUSTUDIO_NO_ENV_PROBE").is_some())
-        };
-        let skip_probe_orbit = cfg!(target_os = "android") && self.look_grab.is_some();
-        let probe = (!is_powervr && !skip_probe_orbit && quality.is_none_or(|p| p.detail() >= 2.0) && globals.env_spec[2] > 0.5 && !no_env_probe).then(|| {
-            let _p = rustudio_core::bench::scope("env_probe");
-            let revision = self.renderer.as_ref().map_or(0, |r| r.static_gen());
-            let now = rustudio_core::sim_clock::since(started).as_secs_f64();
-            let dt = ctx.input(|i| i.unstable_dt);
-            let (doc, scene) = (&self.doc, &self.scene);
-            let ray = |o: Vec3, d: Vec3, len: f32| rustudio_engine::env_probe::world_ray(doc, scene, o, d, len);
-            self.env_probe.update(self.cam.pos, self.cam.forward(), dt, now, revision, &ray)
-        });
-        let vp_render = rustudio_core::bench::scope("vp_render");
-        let no_world_gui_or_fx = self.gui.world_batches.is_empty()
-            && self.effects.drawn().is_none_or(|f| f.draws.is_empty());
         let cached_drag_tex = if sep_dragged && !self.is_playing() {
             self.renderer.as_ref().and_then(|r| r.texture_id)
         } else {
             None
         };
+        let vp_render = rustudio_core::bench::scope("vp_render");
         let tex = if let Some(cached) = cached_drag_tex {
             Some(cached)
         } else {
+            let (globals, postfx, lights, shadows, sun_cascades) = {
+                let _l = rustudio_core::bench::scope("lighting");
+                self.frame_lighting(rrect)
+            };
+            // Studio's scene environment probe (env_probe.rs): the PBR
+            // technologies' 128 px indoor reflection cube.
+            // Skip on PowerVR to avoid per-frame CPU raycasts + cubemap convolution passes.
+            let no_env_probe = {
+                static NO_ENV_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                *NO_ENV_PROBE.get_or_init(|| std::env::var_os("RUSTUDIO_NO_ENV_PROBE").is_some())
+            };
+            let skip_probe_orbit = cfg!(target_os = "android") && self.look_grab.is_some();
+            let probe = (!is_powervr && !skip_probe_orbit && quality.is_none_or(|p| p.detail() >= 2.0) && globals.env_spec[2] > 0.5 && !no_env_probe).then(|| {
+                let _p = rustudio_core::bench::scope("env_probe");
+                let revision = self.renderer.as_ref().map_or(0, |r| r.static_gen());
+                let now = rustudio_core::sim_clock::since(started).as_secs_f64();
+                let dt = ctx.input(|i| i.unstable_dt);
+                let (doc, scene) = (&self.doc, &self.scene);
+                let ray = |o: Vec3, d: Vec3, len: f32| rustudio_engine::env_probe::world_ray(doc, scene, o, d, len);
+                self.env_probe.update(self.cam.pos, self.cam.forward(), dt, now, revision, &ray)
+            });
+            let no_world_gui_or_fx = self.gui.world_batches.is_empty()
+                && self.effects.drawn().is_none_or(|f| f.draws.is_empty());
             match (self.renderer.as_mut(), self.render_state.as_ref()) {
             (Some(r), Some(rs)) => {
                 r.defer_postfx = !no_world_gui_or_fx;
@@ -2875,6 +2875,11 @@ impl Game {
         dt: f32,
         extra_world_batches: &[rustudio_render::world_gui::GuiBatch],
     ) {
+        if !self.is_playing()
+            && ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false))
+        {
+            return;
+        }
         // ParticleEmitters, Beams and Trails: triangles in the same pass, after
         // the GUIs (round 25).
         // (RUSTUDIO_NO_FX leaves them out, to measure their cost.)

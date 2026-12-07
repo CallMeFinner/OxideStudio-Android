@@ -5986,14 +5986,26 @@ impl RustudioApp {
                             }
                         } else {
                             if let Some(lua) = self.ed.plugins.edit_lua() {
-                                let _ = lua.gc_step();
+                                if level >= 15 && lua.used_memory() > 32 * 1024 * 1024 {
+                                    let _ = lua.gc_collect();
+                                } else {
+                                    let _ = lua.gc_step();
+                                }
                             }
                             if self.ed.game.play.is_some() {
-                                self.ed.game.queue_play_side(rustudio_engine::runtime::Side::Client, |rt, _, _| {
-                                    let _ = rt.lua.gc_step();
+                                self.ed.game.queue_play_side(rustudio_engine::runtime::Side::Client, move |rt, _, _| {
+                                    if level >= 15 && rt.lua.used_memory() > 32 * 1024 * 1024 {
+                                        let _ = rt.lua.gc_collect();
+                                    } else {
+                                        let _ = rt.lua.gc_step();
+                                    }
                                 });
-                                self.ed.game.queue_play_side(rustudio_engine::runtime::Side::Server, |rt, _, _| {
-                                    let _ = rt.lua.gc_step();
+                                self.ed.game.queue_play_side(rustudio_engine::runtime::Side::Server, move |rt, _, _| {
+                                    if level >= 15 && rt.lua.used_memory() > 32 * 1024 * 1024 {
+                                        let _ = rt.lua.gc_collect();
+                                    } else {
+                                        let _ = rt.lua.gc_step();
+                                    }
                                 });
                             }
                         }
@@ -6501,6 +6513,7 @@ impl RustudioApp {
                     let _p = rustudio_core::bench::scope("test_toolbar");
                     ed.studio_top_row(ui);
                 });
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("rustudio_testbar_rect"), testbar_resp.response.rect));
             if hide_ribbon_for_kb || ed.ui.ribbon_collapsed {
                 let tbr = testbar_resp.response.rect;
                 ui.painter().hline(tbr.x_range(), tbr.max.y, egui::Stroke::new(1.0, theme::current().divider));
@@ -6836,6 +6849,23 @@ impl RustudioApp {
         });
         self.ed.game.touch.zones.direct_drag.clear();
         self.ed.game.touch.zones.direct_drag.extend_from_slice(&self.ed.mobile_drag_rects);
+        #[cfg(target_os = "android")]
+        if let Some(tbr) = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("rustudio_testbar_rect"))) {
+            if tbr.is_positive() {
+                self.ed.game.touch.zones.direct_drag.push(tbr);
+            }
+        }
+        // Activate the cached-viewport fast path on Frame 1 when a finger/pointer
+        // starts dragging any dock separator or floating-window resize/title handle,
+        // preventing a 1-frame Vulkan target reallocation stall.
+        let drag_origin_on_handle = ctx.input(|i| {
+            i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten()
+        }).is_some_and(|origin| self.ed.mobile_drag_rects.iter().any(|r| r.expand(4.0).contains(origin)));
+        if drag_origin_on_handle {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), true);
+            });
+        }
         let _dock_scope = rustudio_core::bench::scope("dock_panels");
         let windows: Vec<(String, String)> = if self.panels.popped.is_empty() {
             Vec::new()
@@ -7340,7 +7370,7 @@ impl RustudioApp {
             return;
         }
         let fps_cap = rustudio_core::rustudio_settings::fps_limit();
-        let has_input = ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) || ed.virtual_mouse.has_active_touch();
+        let has_input = ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) || ed.virtual_mouse.has_active_touch() || ed.game.touch.any();
         let high_priority_repaint = ed.drag.is_some()
             || ed.game.play.is_some()
             || ed.game.is_starting_play()
@@ -7446,6 +7476,7 @@ impl RustudioApp {
             });
         if stop {
             ed.stop_play();
+            ctx.request_repaint();
         } else if dock {
             // Back to Studio around the game: the next frame is the editor's
             // (`frame`), the game in the dock's 3D view until Fill the Screen.

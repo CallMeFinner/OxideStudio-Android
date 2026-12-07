@@ -244,8 +244,13 @@ impl Gui {
         self.tb_selecting = None;
         self.tb_held_key = None;
         self.scrollbar_drag = None;
+        self.dragging = None;
+        self.pressed = [None; 2];
+        self.touch_fingers.clear();
         let mut sh = super::share();
         sh.focus = None;
+        sh.pressed = None;
+        sh.touch_down = false;
         sh.focus_req.clear();
         sh.focus_events.clear();
     }
@@ -536,6 +541,10 @@ impl Gui {
             }
             if let Some((g, p)) = listed {
                 self.memo_up(d, p, g);
+            }
+            let is_canvas_pos_only = matches!(*m, doc::Mark::Prop(_, n) if n.as_str() == "CanvasPosition");
+            if !is_canvas_pos_only {
+                self.acs_cache.clear();
             }
             let hit = read.map(|x| x.0).or(listed.map(|x| x.0));
             if let Some(g) = hit {
@@ -1638,7 +1647,7 @@ impl Gui {
                 let class = class.as_str();
                 RootProps {
                     // ZIndexBehavior: Global 0, Sibling 1 (Roblox Studio defaults ScreenGui to Sibling).
-                    global_z: enum_u32(d.prop(g, "ZIndexBehavior")).unwrap_or(0) == 0,
+                    global_z: enum_u32(d.prop(g, "ZIndexBehavior")).unwrap_or(if class == "ScreenGui" { 1 } else { 0 }) == 0,
                     screen_gui: class == "ScreenGui",
                     clips: doc::is_a(class, "PluginGui")
                         || boolp(d, g, "ClipsDescendants", class == "SurfaceGui"),
@@ -2510,6 +2519,8 @@ impl Gui {
                 .iter()
                 .rposition(|h| h.textbox || (h.active && !h.button && !h.scrolling))
                 .unwrap_or(0);
+            // Only occlude behind a modal non-button Active frame if there isn't a
+            // direct parent GuiButton right below a decorative Active child label.
             let under: Vec<Hit> = all_under[occlude_idx..].to_vec();
             let now: HashSet<Ref> = under.iter().map(|h| h.r).collect();
             let input = |state: TouchState, dx: f32, dy: f32| GuiArg::Touch { id: t.id, state, x, y, dx, dy };
@@ -2522,7 +2533,12 @@ impl Gui {
                         .find(|h| h.scrollbar.is_some() && point_in_quad(&h.quad, t.pos) && h.clip.is_none_or(|c| point_in_quad(&c, t.pos)))
                         .cloned();
                     let top_sink = under.iter().rev().find(|h| h.textbox || h.active || h.drag).cloned();
-                    let top_press = under.iter().rev().find(|h| h.textbox || h.active || h.button || h.drag).cloned();
+                    let top_press = under
+                        .iter()
+                        .rev()
+                        .find(|h| h.sink && (h.button || h.textbox))
+                        .or_else(|| under.iter().rev().find(|h| h.textbox || h.active || h.button || h.drag))
+                        .cloned();
                     // A finger anywhere else ends text editing (unless IME is mid-resize settle).
                     if !crate::touch_input::is_ime_resizing() {
                     if let Some(f) = self.focus.filter(|f| sb_hit.is_some() || top_press.as_ref().is_none_or(|t| t.r != *f)) {
@@ -2682,7 +2698,8 @@ impl Gui {
                     }
                     if let Some(sf) = f.scroll {
                         let far = ((x - f.start.0).powi(2) + (y - f.start.1).powi(2)).sqrt();
-                        if !f.scrolled && far > mech::TOUCH_TAP_SLOP_PX {
+                        let scroll_slop = mech::TOUCH_TAP_SLOP_PX.max(16.0);
+                        if !f.scrolled && far > scroll_slop {
                             f.scrolled = true;
                             if let Some(pr) = f.pressed {
                                 if super::share().pressed == Some(pr) {
@@ -2761,10 +2778,18 @@ impl Gui {
                         if t.state == TouchState::End {
                             if let Some(h) = self.hits.iter().find(|h| h.r == pr && h.button).cloned() {
                                 self.events.push(GuiEvent::Fire(pr, "MouseButton1Up", vec![GuiArg::Num(x as f64), GuiArg::Num(y as f64)]));
-                                let top = under.iter().rev().find(|h| h.textbox || h.active || h.button || h.drag);
+                                let top = under
+                                    .iter()
+                                    .rev()
+                                    .find(|h| h.sink && (h.button || h.textbox))
+                                    .or_else(|| under.iter().rev().find(|h| h.textbox || h.active || h.button || h.drag));
+                                let drift = ((x - f.start.0).powi(2) + (y - f.start.1).powi(2)).sqrt();
+                                let hit_ok = top.is_some_and(|t| t.r == pr)
+                                    || (drift <= mech::TOUCH_TAP_SLOP_PX.max(16.0)
+                                        && all_under.iter().any(|u| u.r == pr));
                                 // (a finger that scrolled the list the button
                                 // is in was scrolling, not clicking)
-                                if top.is_some_and(|t| t.r == pr) && !f.scrolled {
+                                if hit_ok && !f.scrolled {
                                     self.events.push(GuiEvent::Fire(pr, "MouseButton1Click", vec![]));
                                     if h.active {
                                         self.events.push(GuiEvent::Fire(pr, "Activated", vec![input(TouchState::End, dx, dy), GuiArg::Num(1.0)]));
@@ -2844,12 +2869,20 @@ impl Gui {
             None => Vec::new(),
         };
         let top_sink = under.iter().rev().find(|h| h.sink).cloned();
-        let top = under
-            .iter()
-            .rev()
-            .find(|h| h.button || h.textbox)
-            .cloned()
-            .or_else(|| top_sink.clone());
+        let top = if top_sink.as_ref().is_some_and(|h| h.scrollbar.is_some()) {
+            top_sink.clone()
+        } else {
+            let barrier = under
+                .iter()
+                .rposition(|h| h.sink && !h.button && !h.textbox && !h.scrolling)
+                .unwrap_or(0);
+            under[barrier..]
+                .iter()
+                .rev()
+                .find(|h| h.sink && (h.button || h.textbox))
+                .cloned()
+                .or_else(|| top_sink.clone())
+        };
         self.last_over_sink = top_sink.is_some() || self.scrollbar_drag.is_some();
         self.last_wheel_sunk = false;
         // GUI coordinates: from the view's top-left, below the top bar inset (as InputObject.Position).
@@ -4036,7 +4069,7 @@ impl Gui {
                 r = r.intersect(cr);
             }
             r = r.intersect(clip_rect);
-            if !r.is_positive() || r.width() * r.height() > clip_area * 0.95 {
+            if !r.is_positive() || r.width() * r.height() > clip_area * 0.65 {
                 continue;
             }
             let overlaps_scroll = h.scroll_ancestor.is_some()

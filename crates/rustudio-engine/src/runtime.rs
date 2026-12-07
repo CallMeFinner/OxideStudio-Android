@@ -6636,11 +6636,11 @@ fn android_luau_memory_limit(edit_mode: bool) -> usize {
     });
     const MIB: usize = 1024 * 1024;
     if total_mib >= 6144 {
-        if edit_mode { 512 * MIB } else { 1024 * MIB }
+        if edit_mode { 128 * MIB } else { 256 * MIB }
     } else if total_mib >= 4096 {
-        if edit_mode { 384 * MIB } else { 512 * MIB }
+        if edit_mode { 96 * MIB } else { 192 * MIB }
     } else {
-        if edit_mode { 256 * MIB } else { 384 * MIB }
+        if edit_mode { 64 * MIB } else { 128 * MIB }
     }
 }
 

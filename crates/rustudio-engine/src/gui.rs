@@ -468,7 +468,8 @@ fn decode_off_thread(job: Box<dyn FnOnce() + Send>) {
     let pool = POOL.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
-        for i in 0..2 {
+        let workers = if cfg!(target_os = "android") { 1 } else { 2 };
+        for i in 0..workers {
             let rx = rx.clone();
             let _ = std::thread::Builder::new().name(format!("gui-decode-{i}")).spawn(move || loop {
                 let job = rx.lock().ok().and_then(|r| r.recv().ok());
@@ -551,6 +552,9 @@ pub struct Gui {
     em_ratio: HashMap<FontFamily, f32>,
     /// TextScaled sizes and reusable measurements of their size probes.
     text_fit: walk::TextFitCache,
+    /// Cached AutomaticCanvasSize content measurements keyed by (ScrollingFrame, rect_size, scale, acs).
+    /// Survives CanvasPosition-only marks so scrolling doesn't re-measure O(N^2) child subtrees.
+    pub(super) acs_cache: HashMap<(Ref, u32, u32, u32, u32), egui::Vec2>,
     hits: Vec<Hit>,
     hits_gen: u64,
     drag_rects_cache: std::cell::RefCell<Option<((u64, [u32; 4]), Vec<Rect>)>>,
@@ -2040,7 +2044,7 @@ impl Gui {
 
     #[cfg(target_os = "android")]
     fn enforce_image_budget(&mut self, keep_key: &str) {
-        const MAX_GUI_IMAGE_BYTES: usize = 32 << 20;
+        const MAX_GUI_IMAGE_BYTES: usize = 20 << 20;
         let img_bytes = |k: &str, size: [usize; 2]| -> usize {
             let base = size[0].saturating_mul(size[1]).saturating_mul(4);
             if !k.ends_with("#nearest") && self.mips.get(k).is_some_and(|m| !m.is_empty()) {
@@ -2056,7 +2060,39 @@ impl Gui {
                 Img::Ready(_, size) => Some(img_bytes(k, *size)),
                 Img::Failed => None,
             })
+            .chain(self.fx_images.values().filter_map(|v| {
+                let h = v.as_ref()?;
+                let size = h.size();
+                Some(size[0].saturating_mul(size[1]).saturating_mul(4))
+            }))
             .fold(0usize, usize::saturating_add);
+        if total_bytes > MAX_GUI_IMAGE_BYTES && !self.fx_images.is_empty() {
+            let mut fx_evict: Vec<(String, u64, usize)> = self
+                .fx_images
+                .iter()
+                .filter_map(|(k, v)| {
+                    let h = v.as_ref()?;
+                    let size = h.size();
+                    if k.as_str() == keep_key {
+                        return None;
+                    }
+                    let tick = self.image_last_used.get(k).copied().unwrap_or(0);
+                    if tick == self.image_use_tick {
+                        return None;
+                    }
+                    Some((k.clone(), tick, size[0].saturating_mul(size[1]).saturating_mul(4)))
+                })
+                .collect();
+            fx_evict.sort_by_key(|(_, tick, _)| *tick);
+            for (k, _, bytes) in fx_evict {
+                if total_bytes <= MAX_GUI_IMAGE_BYTES {
+                    break;
+                }
+                self.fx_images.remove(&k);
+                self.image_last_used.remove(&k);
+                total_bytes = total_bytes.saturating_sub(bytes);
+            }
+        }
         if total_bytes <= MAX_GUI_IMAGE_BYTES {
             return;
         }
@@ -2151,6 +2187,29 @@ impl Gui {
         self.focus = None;
         self.hovered.clear();
         self.pressed = [None; 2];
+        self.dragging = None;
+        self.scrollbar_drag = None;
+        self.touch_fingers.clear();
+        self.hits.clear();
+        self.hits_gen = self.hits_gen.wrapping_add(1);
+        self.drag_rects_cache.borrow_mut().take();
+        self.core_drag_rects_cache.borrow_mut().take();
+        self.scroll_rects_cache.borrow_mut().take();
+        self.last_over_sink = false;
+        self.last_wheel_sunk = false;
+        self.events.clear();
+        self.tb_text = None;
+        self.tb_doc_base = None;
+        self.tb_selecting = None;
+        self.tb_last_click = None;
+        self.tb_held_key = None;
+        self.acs_cache.clear();
+        {
+            let mut sh = share();
+            sh.focus = None;
+            sh.pressed = None;
+            sh.touch_down = false;
+        }
         self.text_fit.clear();
         self.p2d.clear();
         self.p2d.shrink_to_fit();

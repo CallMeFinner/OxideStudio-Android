@@ -2647,7 +2647,14 @@ impl Walk<'_, '_> {
             // its children + UIPadding.
             let acs = enum_u32(d.prop(r, "AutomaticCanvasSize")).unwrap_or(0);
             let held = if acs != 0 {
-                self.content_size_in(r, rect.size(), me.scale, acs, 0, rect.width())
+                let key = (r, rect.width().to_bits(), rect.height().to_bits(), me.scale.to_bits(), acs);
+                if let Some(&cached) = self.gui.acs_cache.get(&key) {
+                    cached
+                } else {
+                    let v = self.content_size_in(r, rect.size(), me.scale, acs, 0, rect.width());
+                    self.gui.acs_cache.insert(key, v);
+                    v
+                }
             } else {
                 egui::Vec2::ZERO
             };
