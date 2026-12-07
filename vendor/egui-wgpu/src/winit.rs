@@ -201,7 +201,6 @@ impl Painter {
                 Some(cfg) => cfg,
                 None => {
                     log::warn!("egui-wgpu: surface not supported or invalidated ({width}x{height}); skipping configure");
-                    surface_state.needs_recreate = true;
                     return;
                 }
             }
