@@ -973,19 +973,26 @@ impl World {
         self.abs_laid.remove(&r);
     }
 
+    pub fn conn_seq(&self) -> u64 {
+        self.conn_seq
+    }
+
     pub fn fire(&mut self, r: Ref, name: &str, args: Vec<Value>) {
+        self.fire_at_seq(r, name, args, self.conn_seq);
+    }
+
+    pub fn fire_at_seq(&mut self, r: Ref, name: &str, args: Vec<Value>, seq: u64) {
         rustudio_core::telemetry::fired(name);
         if name == "Changed" || name.starts_with("Tag") {
             domains::services::on_fire(self, r, name, &args);
         }
-        // Nobody connected to anything on this instance: nothing to queue.
         if !self.listening.contains(&r) {
             return;
         }
         if self.signal_mode.defers(name, &args) {
-            self.events.push((r, name.to_string(), args, self.conn_seq, self.defer_depth));
+            self.events.push((r, name.to_string(), args, seq, self.defer_depth));
         } else {
-            self.now.push((r, name.to_string(), args, self.conn_seq));
+            self.now.push((r, name.to_string(), args, seq));
         }
     }
 
@@ -7882,6 +7889,12 @@ impl Runtime {
     pub fn fire_bare(&self, r: Ref, name: &str, args: Vec<Value>) {
         if let Some(mut w) = self.lua.app_data_mut::<World>() {
             w.fire(r, name, args);
+        }
+    }
+
+    pub fn fire_bare_at_seq(&self, r: Ref, name: &str, args: Vec<Value>, seq: u64) {
+        if let Some(mut w) = self.lua.app_data_mut::<World>() {
+            w.fire_at_seq(r, name, args, seq);
         }
     }
 

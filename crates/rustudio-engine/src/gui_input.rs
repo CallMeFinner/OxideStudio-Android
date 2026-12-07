@@ -2406,6 +2406,26 @@ impl Gui {
         self.last_over_sink
     }
 
+    pub fn pointer_layer_ok(&self, ctx: &egui::Context, resp_layer: egui::LayerId, p: Pos2) -> bool {
+        ctx.layer_id_at(p).is_none_or(|l| {
+            l == resp_layer
+                || (resp_layer.order == egui::Order::Background && l.order == egui::Order::Background)
+                || (self.pass_through_layers.contains(&l) && self.core_hit_at(p).is_some())
+        })
+    }
+
+    pub fn core_hit_at(&self, p: Pos2) -> Option<Ref> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| {
+                (h.painted || h.button || h.textbox || h.sink)
+                    && point_in_quad(&h.quad, p)
+                    && h.clip.is_none_or(|c| point_in_quad(&c, p))
+            })
+            .map(|h| h.r)
+    }
+
     /// The last frame's mouse wheel was consumed by a GUI object.
     pub fn wheel_sunk(&self) -> bool {
         self.last_wheel_sunk

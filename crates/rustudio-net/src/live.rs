@@ -712,7 +712,7 @@ fn prepare_and_run(
                     NetError::Other(format!("Cannot collaborate on this universe: {reason}"))
                 }
             }
-            NetError::MatchmakerTimeout => NetError::MatchmakerTimeout,
+            NetError::MatchmakerTimeout(d) => NetError::MatchmakerTimeout(d),
             NetError::Other(msg) => NetError::Other(msg),
             NetError::JoinScript(msg) => {
                 NetError::Other(format!("Invalid Team Create join script: {msg}"))
