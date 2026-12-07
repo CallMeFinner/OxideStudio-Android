@@ -463,7 +463,7 @@ fn mesh_shape(sig: &Sig) -> Option<(rp::SharedShape, bool)> {
     if let Some(b) = &built {
         SHAPES.with(|m| {
             let mut m = m.borrow_mut();
-            let cap = if cfg!(target_os = "android") { 128 } else { 50_000 };
+            let cap = if cfg!(target_os = "android") { 4096 } else { 50_000 };
             if m.len() >= cap {
                 m.clear();
             }

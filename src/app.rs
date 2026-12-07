@@ -1065,8 +1065,11 @@ impl Editor {
     /// Manage Plugins, permission prompts, Publish as Plugin.
     pub fn plugins_ui(&mut self, ctx: &egui::Context) {
         let client = self.game.account.shared_client();
-        let suite_dir = crate::plugin_host::source::rustudio_suite_plugins_dir();
-        let suite = self.suite_items();
+        let (suite_dir, suite) = if self.plugin_store.ui.open {
+            (crate::plugin_host::source::rustudio_suite_plugins_dir(), self.suite_items())
+        } else {
+            (None, Vec::new())
+        };
         let suite_actions = crate::plugin_store::ui::show(
             ctx,
             &mut self.plugin_store,
@@ -5710,10 +5713,7 @@ impl RustudioApp {
             // rate so animation playback and timeline scrubbing never freeze or stutter.
             let anim_plugin_open = ed.plugin_ui.has_open_animation_widget();
             if anim_plugin_open {
-                // Cap idle animation-plugin repaints to ~30 Hz (33 ms) so Mali-G52
-                // does not burn full 60 Hz frame budgets while idle; user input and
-                // DOM mutations still trigger immediate repaints.
-                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                ctx.request_repaint();
             } else {
                 ctx.request_repaint_after(PLUGIN_IDLE_INTERVAL);
             }
@@ -6179,7 +6179,8 @@ impl RustudioApp {
         if !self.play_fills_screen() {
             let ed = &mut self.ed;
             if ctx.input(|i| i.viewport().visible() != Some(false)) && !ed.on_start_page() {
-                if !std::mem::take(&mut self.plugins_ticked_between_frames) || ed.plugin_ui.has_queued_input() {
+                let sep_dragged_tick = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
+                if (!sep_dragged_tick && !std::mem::take(&mut self.plugins_ticked_between_frames)) || ed.plugin_ui.has_queued_input() {
                     let rev_before = ed.game.doc.revision;
                     Self::tick_plugins(ed, &mut self.last_plugin_tick, now);
                     ed.edit_audio_tick();
@@ -6375,7 +6376,6 @@ impl RustudioApp {
             ed.sync_orientation(false);
             ed.confirm_ui(&ctx);
             ed.import_error_modal(&ctx);
-        ed.local_load_modal(&ctx);
             ed.local_load_modal(&ctx);
             ed.account_window(&ctx);
             ed.cloud_windows(&ctx);
@@ -6889,7 +6889,6 @@ impl RustudioApp {
                         }
                     }
                 }
-                crate::panels::clamp_dock_splits(&mut self.dock, dock_rect.size());
                 DockArea::new(&mut self.dock)
                     .style(theme::dock_style(ui.ctx()))
                     .show_add_buttons(false)
@@ -6899,10 +6898,6 @@ impl RustudioApp {
                 crate::panels::clamp_dock_splits(&mut self.dock, dock_rect.size());
             });
         drop(_dock_scope);
-        ctx.data_mut(|d| {
-            let sep_now = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged_this_frame")).unwrap_or(false);
-            d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), sep_now);
-        });
         self.reset_document_tabs();
         self.panel_windows(&ctx, &windows, dock_rect);
         // Render touch-friendly in-viewport floating windows (draggable, resizable, click-to-collapse).
@@ -6951,6 +6946,14 @@ impl RustudioApp {
             let mut viewer = Viewer { ed: &mut self.ed, window: None, windows: &windows };
             self.mobile_windows.show(&ctx, dock_rect, modal_open, |ui, tab| viewer.ui(ui, tab))
         };
+        ctx.data_mut(|d| {
+            let sep_now = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged_this_frame")).unwrap_or(false);
+            let prev = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false);
+            d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), sep_now);
+            if prev && !sep_now {
+                ctx.request_repaint();
+            }
+        });
         // Apply floating window rail restores after `mobile_windows.show` so the restored
         // window is not clamped against the click-frame dock_rect shrunken by the collapse rail.
         let deferred_restore_floating = ctx.data_mut(|d| {
@@ -7006,9 +7009,8 @@ impl RustudioApp {
             std::mem::take(d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::new("rustudio_modal_direct_drag")))
         });
         self.ed.mobile_drag_rects.extend(modal_drag_rects);
-        if self.ed.game.play_game_input() {
-            self.ed.game.touch.zones.direct_drag.clear();
-        } else {
+        self.ed.game.touch.zones.direct_drag.clear();
+        if !self.ed.game.play_game_input() {
             self.ed.game.touch.zones.direct_drag.extend_from_slice(&self.ed.mobile_drag_rects);
         }
         self.reset_document_tabs();
@@ -7174,7 +7176,10 @@ impl RustudioApp {
         let ed = &mut self.ed;
         ed.open_script_tabs(&mut self.dock, &mut self.panels);
         ed.process_place_tab_actions(&mut self.dock, &mut self.panels);
-        crate::panels::record_homes(&self.dock, &mut self.panels.homes);
+        let sep_dragged = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
+        if !sep_dragged {
+            crate::panels::record_homes(&self.dock, &mut self.panels.homes);
+        }
         self.ed.ui.popped.clear();
         if !self.panels.popped.is_empty() {
             self.ed.ui.popped.extend(self.panels.popped.iter().map(|w| (w.key.clone(), w.tabs())));
@@ -7193,8 +7198,10 @@ impl RustudioApp {
         } else {
             self.ed.ui.viewport_hidden = false;
         }
-        if let Some(s) = self.layout.as_mut() {
-            s.tick(&ctx, &self.dock, &self.panels, &self.mobile_windows, &self.ed);
+        if !sep_dragged {
+            if let Some(s) = self.layout.as_mut() {
+                s.tick(&ctx, &self.dock, &self.panels, &self.mobile_windows, &self.ed);
+            }
         }
         let ed = &mut self.ed;
         ed.insert_popup_ui(&ctx);
@@ -7551,6 +7558,7 @@ impl RustudioApp {
         }
         self.mobile_windows.fill_drag_handle_rects_filtered(&mut self.ed.mobile_drag_rects, pm_filter);
         let sep_rects = ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("egui_dock_separator_dragged_this_frame"), false);
             std::mem::take(
                 d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::new("egui_dock_separator_rects")),
             )
@@ -7558,6 +7566,14 @@ impl RustudioApp {
         self.ed.mobile_drag_rects.extend(sep_rects);
         self.ed.game.touch.zones.direct_drag.clear();
         self.ed.game.touch.zones.direct_drag.extend_from_slice(&self.ed.mobile_drag_rects);
+        let drag_origin_on_handle = ctx.input(|i| {
+            i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten()
+        }).is_some_and(|origin| self.ed.mobile_drag_rects.iter().any(|r| r.expand(4.0).contains(origin)));
+        if drag_origin_on_handle {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), true);
+            });
+        }
 
         let modal_open = self.is_modal_open(ctx);
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("rustudio_modal_open"), modal_open));
@@ -7694,6 +7710,14 @@ impl RustudioApp {
                 _ => {}
             },
         );
+        ctx.data_mut(|d| {
+            let sep_now = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged_this_frame")).unwrap_or(false);
+            let prev = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false);
+            d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), sep_now);
+            if prev && !sep_now {
+                ctx.request_repaint();
+            }
+        });
         for action in mobile_actions {
             match action {
                 crate::mobile_windows::MobileWindowAction::DockBack(tab) => {

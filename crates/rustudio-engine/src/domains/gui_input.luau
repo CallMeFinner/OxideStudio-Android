@@ -1751,13 +1751,10 @@ local function step_adorns()
     local o, d = G.mouse_ray()
     if d.Magnitude < 0.5 then return end
     local lr = ADORN_H.last_ray
-    if not press and lr and lr[1] == o.X and lr[2] == o.Y and lr[3] == o.Z
+    local ray_same = lr and lr[1] == o.X and lr[2] == o.Y and lr[3] == o.Z
         and lr[4] == d.X and lr[5] == d.Y and lr[6] == d.Z
-    then
-        return
-    end
     ADORN_H.last_ray = { o.X, o.Y, o.Z, d.X, d.Y, d.Z }
-    if not press then
+    if not press and not ray_same then
         local best, best_err, ba, bp
         for a in tracked.Adorn do
             if a.Parent then

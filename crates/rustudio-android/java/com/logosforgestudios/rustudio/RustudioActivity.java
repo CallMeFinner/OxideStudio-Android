@@ -1043,7 +1043,7 @@ public class RustudioActivity extends NativeActivity {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             nativeOnTrimMemory(level);
         }
     }

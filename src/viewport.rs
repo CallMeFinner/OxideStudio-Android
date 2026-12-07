@@ -2007,9 +2007,10 @@ impl Editor {
         let press_started_on_joystick = ctx
             .input(|i| i.pointer.press_origin())
             .is_some_and(|orig| joystick_zone.is_some_and(|jr| jr.contains(orig)));
+        let sep_dragged = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
         let pointer_on_mobile_win = pointer.is_some_and(|p| self.mobile_window_rects.iter().any(|r| r.contains(p)));
         let pointer_on_overlay = pointer.is_some_and(|p| self.is_on_viewport_overlay(&ctx, p));
-        self.hover = if !camera_moving
+        self.hover = if !sep_dragged && !camera_moving
             && hover_handle.is_none()
             && self.drag.is_none()
             && self.marquee.is_none()
@@ -2032,7 +2033,9 @@ impl Editor {
         };
         drop(vp_pick);
 
-        self.game.sync_view_draws(&ctx);
+        if !sep_dragged || self.game.is_playing() {
+            self.game.sync_view_draws(&ctx);
+        }
         let vp_prepare = rustudio_core::bench::scope("vp_prepare");
         // Hover: the hovered part (or model's parts) drawn again, highlighted.
         let mut overlay = Vec::new();
@@ -2063,6 +2066,8 @@ impl Editor {
         if self.game.renderer.as_ref().is_none_or(|r| r.caps().backend == egui_wgpu::wgpu::Backend::Vulkan) {
             crate::arm_3d_renderer_probe();
         }
+        let has_extra_batches = !self.plugin_ui.core_world_batches().is_empty();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rustudio_has_extra_world_batches"), has_extra_batches));
         self.game.draw_world(&ctx, &painter, rect, lines, &overlay, self.harness.run.started);
         if self.game.viewport_drawn {
             crate::note_3d_renderer_frame_ok();
@@ -2109,7 +2114,9 @@ impl Editor {
                     extra.insert(vf, req);
                 }
             }
-            self.game.render_viewport_frames(&extra);
+            if !sep_dragged || self.game.is_playing() || !vf_snaps.is_empty() {
+                self.game.render_viewport_frames(&extra);
+            }
             if let (Some(r), Some(rs)) = (self.game.renderer.as_ref(), self.game.render_state.as_ref()) {
                 self.toolbox.preview.set_texture(|vf| r.vf_texture(vf));
                 self.plugin_ui.set_vf_textures(|vf| r.vf_texture(vf));

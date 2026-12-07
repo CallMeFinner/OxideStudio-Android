@@ -498,7 +498,7 @@ impl PluginHost {
         let builtin_ids: std::collections::HashSet<PluginId> = self
             .specs
             .iter()
-            .filter(|s| s.source.is_builtin())
+            .filter(|s| s.source.is_builtin() && !matches!(s.source, PluginSource::Bundled(_)))
             .map(|s| s.id)
             .collect();
         if !builtin_ids.is_empty() {
@@ -1228,9 +1228,11 @@ impl PluginHost {
                 break;
             }
         }
-        if loaded_any {
+        if loaded_any && deferred_cmds.is_empty() {
             vm::start_later(&e.rt);
-            e.rt.dispatch();
+            e.rt.dispatch_unbounded();
+        } else if loaded_any {
+            e.rt.dispatch_unbounded();
         }
         if !pending_triggers.is_empty() {
             flush_pending_triggers(&e.rt, pending_triggers, log);

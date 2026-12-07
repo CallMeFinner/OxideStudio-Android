@@ -6293,7 +6293,7 @@ impl Renderer {
         let (max_pipelines_per_frame, frame_budget) = if self.caps.is_powervr() {
             (1usize, std::time::Duration::from_millis(12))
         } else if cfg!(target_os = "android") {
-            (1usize, std::time::Duration::from_millis(16))
+            (4usize, std::time::Duration::from_millis(25))
         } else {
             (2usize, std::time::Duration::from_millis(25))
         };

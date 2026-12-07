@@ -926,7 +926,21 @@ impl MobileWindowManager {
                     Pos2::new(r.max.x - edge_in, r.max.y - edge_in),
                     Pos2::new(r.max.x + edge_out, r.max.y + edge_out),
                 );
+                let right_r = Rect::from_min_max(
+                    Pos2::new(r.max.x, (r.min.y + title_h).min(r.max.y)),
+                    Pos2::new(r.max.x + edge_out, corner.min.y.max((r.min.y + title_h).min(r.max.y))),
+                );
+                let bottom_r = Rect::from_min_max(
+                    Pos2::new(r.min.x, r.max.y),
+                    Pos2::new(corner.min.x.max(r.min.x), r.max.y + edge_out),
+                );
                 out.push(corner);
+                if right_r.is_positive() {
+                    out.push(right_r);
+                }
+                if bottom_r.is_positive() {
+                    out.push(bottom_r);
+                }
             }
         }
     }
@@ -1396,6 +1410,7 @@ impl MobileWindowManager {
 
                     if title_resp.dragged() {
                         to_focus = Some(idx);
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("egui_dock_separator_dragged_this_frame"), true));
                         let delta = title_resp.drag_delta();
                         if let Some(state) = self.title_press.get_mut(&win_id) {
                             state.accumulated_dist += delta.length();

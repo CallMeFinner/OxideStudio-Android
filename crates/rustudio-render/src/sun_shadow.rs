@@ -525,44 +525,26 @@ impl SunShadows {
         } else {
             !dyn_active
         };
-        let cold_start = self.drawn.iter().any(Option::is_none);
-        let mut android_budget: u8 = if cfg!(target_os = "android") && !cold_start { 1 } else { CASCADES as u8 };
-        let mut any_cam_deferred = false;
         let out = std::array::from_fn(|i| {
             let now = Drawn { cascade: cascades[i], scene };
             let stale_dyn = self.drawn_dyn[i] != dyn_gen;
-            let turn = moving && stale_dyn && if cfg!(target_os = "android") {
-                [f % 2 == 0, f % 4 == 1, f % 8 == 3, f % 16 == 7][i]
-            } else {
-                [true, f % 2 == 0, f % 4 == 1, f % 8 == 3][i]
-            };
-            // Wait for 4 idle frames on Android before flushing all staggered
-            // cascades so a single reused PlayWorker frame never causes a 4-cascade spike.
+            let turn = moving && stale_dyn && [true, f % 2 == 0, f % 4 == 1, f % 8 == 3][i];
             let settle_flush = allow_settle && stale_dyn;
             let cam_dirty = self.drawn[i] != Some(now);
-            let cam_turn = if cfg!(target_os = "android") && !cold_start {
-                cam_dirty && [f % 3 == 0, f % 6 == 1, f % 12 == 3, f % 24 == 7][i]
-            } else {
-                cam_dirty
-            };
-            let want = turn || settle_flush || cam_turn;
-            let due = want && android_budget > 0;
+            let due = turn || settle_flush || cam_dirty;
             if due {
-                android_budget -= 1;
                 self.drawn[i] = Some(now);
                 self.drawn_dyn[i] = dyn_gen;
-            } else if cam_dirty {
-                any_cam_deferred = true;
             }
             due
         });
-        self.cam_stale = any_cam_deferred;
+        self.cam_stale = false;
         out
     }
 
-    /// Whether any cascade has not yet rendered the latest dynamic-caster or camera state.
+    /// Whether any cascade has not yet rendered the latest dynamic-caster state.
     pub fn has_stale_dyn(&self, dyn_gen: u64) -> bool {
-        self.cam_stale || self.drawn_dyn.iter().any(|&g| g != dyn_gen)
+        self.drawn_dyn.iter().any(|&g| g != dyn_gen)
     }
 
     /// Nothing drawn is current any more (the depth map was lost / shadows off).

@@ -1697,10 +1697,10 @@ impl Editor {
                 (i.pointer.delta(), w)
             });
             let gp = over_gui || adorn_handles;
-            let primary_active = ctx.input(|i| {
-                i.pointer.primary_down() || i.pointer.primary_pressed() || i.pointer.primary_released()
+            let any_btn_active = ctx.input(|i| {
+                i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released()
             });
-            let want_uis_move = !camera_orbiting && (active || primary_active);
+            let want_uis_move = !camera_orbiting && (active || any_btn_active || over_gui);
             if want_uis_move && (delta != egui::Vec2::ZERO || !was_over || pos_changed) {
                 let d = if delta != egui::Vec2::ZERO {
                     [delta.x, delta.y]

@@ -2464,8 +2464,7 @@ impl Game {
         self.sync_terrain_grass();
         // Decoration sways in Edit mode too, even when input is idle.
         if !self.terrain_grass_built.is_empty() && (rustudio_core::rustudio_settings::performance_choice("idle") == 0 || self.is_playing()) {
-            let ms = if self.is_playing() { 16 } else { 33 };
-            ctx.request_repaint_after(std::time::Duration::from_millis(ms));
+            ctx.request_repaint();
         }
     }
 
@@ -2548,7 +2547,7 @@ impl Game {
             if px > POWERVR_MAX_PX {
                 scale = (POWERVR_MAX_PX / px).sqrt().clamp(0.35, 1.0);
             }
-        } else if cfg!(target_os = "android") && scale >= 0.999 {
+        } else if cfg!(target_os = "android") && self.is_playing() && scale >= 0.999 {
             let px = (size[0] as f32) * (size[1] as f32);
             const MOBILE_PLAY_MAX_PX: f32 = 1_250_000.0;
             if px > MOBILE_PLAY_MAX_PX {
@@ -2592,7 +2591,11 @@ impl Game {
                 let ray = |o: Vec3, d: Vec3, len: f32| rustudio_engine::env_probe::world_ray(doc, scene, o, d, len);
                 self.env_probe.update(self.cam.pos, self.cam.forward(), dt, now, revision, &ray)
             });
-            let no_world_gui_or_fx = self.gui.world_batches.is_empty()
+            let has_extra_world_batches = ctx.data(|d| {
+                d.get_temp::<bool>(egui::Id::new("rustudio_has_extra_world_batches")).unwrap_or(false)
+            });
+            let no_world_gui_or_fx = !has_extra_world_batches
+                && self.gui.world_batches.is_empty()
                 && self.effects.drawn().is_none_or(|f| f.draws.is_empty());
             match (self.renderer.as_mut(), self.render_state.as_ref()) {
             (Some(r), Some(rs)) => {
@@ -2909,11 +2912,7 @@ impl Game {
                 },
             );
             if live {
-                if self.is_playing() {
-                    ctx.request_repaint();
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
-                }
+                ctx.request_repaint();
             }
         }
         // SurfaceGuis / BillboardGuis behind the world stay behind it (round 23).

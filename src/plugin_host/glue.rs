@@ -98,9 +98,9 @@ impl Editor {
                     self.push_log(level, text);
                 }
             }
-            if self.harness.no_plugins || self.plugin_store.safe_mode {
+            if self.harness.no_plugins {
                 self.plugins.set_enabled(false);
-            } else {
+            } else if !self.plugin_store.safe_mode {
                 self.builtin_tools = rustudio_core::rustudio_settings::BuiltinToolChoices::from_settings();
                 if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::Draggers)
                     && matches!(
@@ -144,7 +144,7 @@ impl Editor {
         super::settings::set_user_id(uid);
         static LAST_APPLIED_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let prev_uid = LAST_APPLIED_UID.swap(uid, std::sync::atomic::Ordering::Relaxed);
-        if uid != 0 && prev_uid != uid {
+        if uid != 0 && prev_uid != 0 && prev_uid != uid {
             let reload_ids: Vec<super::PluginId> = self
                 .plugins
                 .loaded()
