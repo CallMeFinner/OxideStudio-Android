@@ -797,6 +797,7 @@ impl RustudioApp {
             ed.start.open_page(&page);
         }
         // The last session's layout and view settings (plain runs only).
+        ed.init_native_plugin_suite();
         let mut dock = default_dock_for(ed.builtin_tools);
         let mut layout = None;
         let mut panels = crate::panels::Panels::default();
@@ -1064,7 +1065,18 @@ impl Editor {
     /// Manage Plugins, permission prompts, Publish as Plugin.
     pub fn plugins_ui(&mut self, ctx: &egui::Context) {
         let client = self.game.account.shared_client();
-        crate::plugin_store::ui::show(ctx, &mut self.plugin_store, client);
+        let suite_dir = crate::plugin_host::source::rustudio_suite_plugins_dir();
+        let suite = self.suite_items();
+        let suite_actions = crate::plugin_store::ui::show(
+            ctx,
+            &mut self.plugin_store,
+            client,
+            suite_dir.as_deref(),
+            &suite,
+        );
+        if !suite_actions.is_empty() {
+            self.apply_suite_actions(suite_actions);
+        }
         if std::mem::take(&mut self.plugin_store.ui.request_import_file) {
             self.open_local_plugin_file_picker();
         }
@@ -1154,6 +1166,7 @@ impl Editor {
         }
         if self.harness.plugins_started && !self.harness.no_plugins && !self.plugin_store.safe_mode {
             self.plugins.replace_builtins(self.builtin_tools);
+            self.sync_native_builtins();
             if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::ViewSelector) {
                 self.plugins.wake_plugin_by_name("ViewSelector");
             }

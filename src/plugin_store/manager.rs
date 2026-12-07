@@ -45,6 +45,8 @@ pub enum Msg {
     Search { query: String, result: Result<rp::SearchPage, Failure> },
     Icon { asset_id: u64, png: Vec<u8> },
     Published { result: Result<u64, Failure>, overwrite: Option<u64>, name: String },
+    CloudMetaSynced { user_id: u64, asset_ids: Vec<u64>, result: Result<(), Failure> },
+    CloudMetaDeleted { user_id: u64, asset_id: u64, result: Result<(), Failure> },
     Note(String),
 }
 
@@ -693,15 +695,71 @@ impl PluginManager {
                             }
                         }
                     } else if let Some(a) = p.asset_id {
-                        self.download_current(client, a, Why::Fetch);
+                        self.download_current(client.clone(), a, Why::Fetch);
                     }
                 } else if !on && loaded {
                     self.runtime.unload(&p.id);
                     self.errors.remove(&p.id);
                 }
+                if let Some(a) = p.asset_id {
+                    if let Some(row) = self.store.cloud_row(a) {
+                        self.push_cloud_row(client, row, false);
+                    }
+                }
             }
             Err(e) => self.error(e),
         }
+    }
+
+    fn push_cloud_row(&self, client: Option<SharedClient>, row: rp::CloudPlugin, create: bool) {
+        let Some(client) = client else { return };
+        let expected_user = self.store.user_id;
+        if expected_user == 0 {
+            return;
+        }
+        let asset_id = row.plugin_asset_id;
+        self.spawn(move |tx| {
+            let Some((s, user_id)) = session_of(&client) else { return };
+            if user_id != expected_user {
+                return;
+            }
+            let result = if create {
+                rp::create_metadata(&s, &row)
+            } else {
+                rp::upsert_metadata(&s, &row)
+            };
+            let _ = tx.send(Msg::CloudMetaSynced {
+                user_id,
+                asset_ids: vec![asset_id],
+                result,
+            });
+        });
+    }
+
+    fn delete_cloud_row(&self, client: Option<SharedClient>, asset_id: u64) {
+        let Some(client) = client else { return };
+        let expected_user = self.store.user_id;
+        if expected_user == 0 {
+            return;
+        }
+        self.spawn(move |tx| {
+            let Some((s, user_id)) = session_of(&client) else { return };
+            if user_id != expected_user {
+                return;
+            }
+            let result = rp::delete_metadata(&s, asset_id);
+            let _ = tx.send(Msg::CloudMetaDeleted {
+                user_id,
+                asset_id,
+                result,
+            });
+        });
+    }
+
+    /// Removes an installed plugin and deletes its cloud metadata row if signed in.
+    pub fn remove_with_sync(&mut self, client: Option<SharedClient>, asset_id: u64) {
+        self.remove(asset_id);
+        self.delete_cloud_row(client, asset_id);
     }
 
     /// Removes an installed plugin (… > Remove).
@@ -932,6 +990,27 @@ impl PluginManager {
                     Err(f) => self.error(format!("Publish as Plugin failed: {}", f.describe())),
                 }
                 self.published.push((name, result.map_err(|f| f.describe())));
+            }
+            Msg::CloudMetaSynced { user_id, asset_ids, result } => {
+                if user_id == self.store.user_id {
+                    match result {
+                        Ok(()) => {
+                            for a in asset_ids {
+                                self.store.mark_cloud_synced(a);
+                            }
+                        }
+                        Err(e) => {
+                            self.error(format!("Cloud plugin sync failed: {e:?}"));
+                        }
+                    }
+                }
+            }
+            Msg::CloudMetaDeleted { user_id, asset_id, result } => {
+                if user_id == self.store.user_id {
+                    if let Err(e) = result {
+                        self.error(format!("Cloud plugin delete ({asset_id}) failed: {e:?}"));
+                    }
+                }
             }
             Msg::Note(t) => self.info(t),
         }
