@@ -3362,7 +3362,13 @@ impl Editor {
             }
         }
         let started = std::time::Instant::now();
-        let budget = std::time::Duration::from_millis(if live.backlogged { 60 } else { 12 });
+        let budget = std::time::Duration::from_millis(if cfg!(target_os = "android") {
+            if live.backlogged { 20 } else { 10 }
+        } else if live.backlogged {
+            60
+        } else {
+            12
+        });
         live.backlogged = true;
         while started.elapsed() < budget {
             let event = match live.session.events.try_recv() {
@@ -3884,17 +3890,15 @@ impl Editor {
                         packets.filter(|(target, _)| *target == id).flat_map(|(_, chunks)| chunks),
                     );
                     let first_live_packet = live.terrain_lods.is_empty();
-                    let applied = write_live_terrain(inst, &mut live.terrain_lods, chunks);
+                    let (applied, decoded_grid) = write_live_terrain(inst, &mut live.terrain_lods, chunks);
                     if applied != 0 {
                         if first_live_packet {
                             log::info!("Team Create terrain source is the live chunk stream (place={})", live.place);
                         }
                         log::debug!("Team Create applied {applied} terrain chunks (place={})", live.place);
                         live.saved_terrain = None;
-                        if let Some(rbx_types::Variant::BinaryString(b)) = inst.properties.get(&rbx_dom_weak::ustr("SmoothGrid")) {
-                            if let Ok(v) = rustudio_core::terrain::Voxels::decode(b.as_ref()) {
-                                live.last_terrain = Some(v);
-                            }
+                        if let Some(v) = decoded_grid {
+                            live.last_terrain = Some(v);
                         }
                         if let Some(r) = reference.filter(|_| live.document_id.is_some()) {
                             live_marks.push(rustudio_core::doc::Mark::Prop(r, "SmoothGrid".into()));
@@ -8403,7 +8407,7 @@ fn write_live_terrain(
     inst: &mut rbx_dom_weak::Instance,
     lods: &mut HashMap<[i32; 3], u8>,
     chunks: impl IntoIterator<Item = rustudio_net::replicator::TerrainChunk>,
-) -> usize {
+) -> (usize, Option<rustudio_core::terrain::Voxels>) {
     use rustudio_core::terrain::Voxels;
     let property = rbx_dom_weak::ustr("SmoothGrid");
     let mut grid = match inst.properties.get(&property) {
@@ -8414,8 +8418,10 @@ fn write_live_terrain(
     let applied = apply_live_terrain(&mut grid, lods, chunks);
     if applied != 0 {
         inst.properties.insert(property, rbx_types::Variant::BinaryString(grid.encode().into()));
+        (applied, Some(grid))
+    } else {
+        (0, None)
     }
-    applied
 }
 
 /// Apply received terrain chunks. Live edits (mode 2), non-streaming packets

@@ -54,11 +54,18 @@ const fn e(material: u32, pack: u64, detail: u64, color: u32, word: u16) -> Entr
 }
 
 /// RenderEnablePartBaseMaterial4K's default.
+#[cfg(target_os = "android")]
+pub const PART_BASE_MATERIAL_4K: bool = false;
+#[cfg(not(target_os = "android"))]
 pub const PART_BASE_MATERIAL_4K: bool = true;
 /// Studs per texture repeat of the 2022 tables (and of the studs atlas:
 /// TEXCOORD0 = studs / 8); the pre-2022 table's are per material (`consts`).
 pub const STUDS_PER_TILE: f32 = 8.0;
 /// Every map is resized to this square layer size for the texture arrays.
+/// Halved to 512 on Android (4x VRAM reduction: 13.3 MB -> 3.3 MB per layer).
+#[cfg(target_os = "android")]
+pub const LAYER_SIZE: u32 = 512;
+#[cfg(not(target_os = "android"))]
 pub const LAYER_SIZE: u32 = 1024;
 
 pub static PRE_2022: [Entry; 43] = [
@@ -328,6 +335,9 @@ pub struct Pixels {
 /// HELD_LIMIT packs (a long first frame otherwise had every pack of the
 /// place built and waiting for its upload, most of a GB).
 static HELD: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "android")]
+const HELD_LIMIT: u64 = 2;
+#[cfg(not(target_os = "android"))]
 const HELD_LIMIT: u64 = 8;
 
 struct Held;
@@ -470,7 +480,8 @@ impl Store {
 fn store() -> &'static Store {
     static S: OnceLock<Store> = OnceLock::new();
     S.get_or_init(|| {
-        for _ in 0..2 {
+        let workers = if cfg!(target_os = "android") { 1 } else { 2 };
+        for _ in 0..workers {
             std::thread::Builder::new()
                 .name("material packs".into())
                 .spawn(|| loop {

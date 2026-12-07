@@ -1812,6 +1812,9 @@ pub fn ui_scale_choice_index() -> usize {
     UI_SCALE_CHOICES.iter().position(|&c| c == key).unwrap_or(6)
 }
 
+#[cfg(target_os = "android")]
+pub const AUTOSAVE_INTERVAL_DEFAULT_SECS: u64 = 60;
+#[cfg(not(target_os = "android"))]
 pub const AUTOSAVE_INTERVAL_DEFAULT_SECS: u64 = 10;
 pub const AUTOSAVE_INTERVAL_MIN_SECS: u64 = 3;
 pub const AUTOSAVE_INTERVAL_MAX_SECS: u64 = 300;

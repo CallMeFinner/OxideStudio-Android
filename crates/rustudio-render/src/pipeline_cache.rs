@@ -145,7 +145,8 @@ pub fn save(force: bool) {
     if made == saved.0 {
         return;
     }
-    if !force && now_ms().saturating_sub(LAST_MADE_MS.load(Ordering::Relaxed)) < 2000 {
+    let incremental_flush = cfg!(target_os = "android") && made.saturating_sub(saved.0) >= 8;
+    if !force && !incremental_flush && now_ms().saturating_sub(LAST_MADE_MS.load(Ordering::Relaxed)) < 2000 {
         return;
     }
     let Ok(_write_guard) = CACHE_RW.try_write() else {

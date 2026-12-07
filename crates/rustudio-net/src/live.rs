@@ -49,6 +49,9 @@ fn initial_stream_request(schema: &Schema, player: u64) -> std::result::Result<V
     Ok(frame)
 }
 
+#[cfg(target_os = "android")]
+const BATCH_SIZE: usize = 128;
+#[cfg(not(target_os = "android"))]
 const BATCH_SIZE: usize = 512;
 const MAX_FRAME_SIZE: usize = 64 << 20;
 const QUIET_PERIOD: Duration = Duration::from_millis(1500);

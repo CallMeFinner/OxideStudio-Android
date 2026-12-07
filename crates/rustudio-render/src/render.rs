@@ -6292,6 +6292,8 @@ impl Renderer {
     fn step_gl_builder(&mut self, device: &wgpu::Device) -> bool {
         let (max_pipelines_per_frame, frame_budget) = if self.caps.is_powervr() {
             (1usize, std::time::Duration::from_millis(12))
+        } else if cfg!(target_os = "android") {
+            (1usize, std::time::Duration::from_millis(16))
         } else {
             (2usize, std::time::Duration::from_millis(25))
         };
