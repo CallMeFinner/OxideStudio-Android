@@ -224,6 +224,7 @@ local function framesFromJson(keyframes)
 	assert(type(keyframes) == "table" and #keyframes > 0, "keyframes: a non-empty list")
 	local frames = {}
 	for _, k in keyframes do
+		assert(type(k.time) == "number" and k.time >= 0, "keyframe time must be a non-negative number")
 		local poses = {}
 		for part, p in k.poses or {} do
 			local pos, rot = p.pos or { 0, 0, 0 }, p.rot or { 0, 0, 0 }
@@ -553,9 +554,9 @@ function handlers.import_pack(args)
 	local list, results = {}, {}
 	local packName = "Animation " .. id
 	local ok, details = pcall(AssetService.GetBundleDetailsAsync, AssetService, id)
-	if ok then
-		packName = details.Name
-		for _, item in details.Items do
+	if ok and type(details) == "table" then
+		packName = details.Name or packName
+		for _, item in details.Items or {} do
 			if item.Type == "Asset" then
 				local loaded, model = pcall(InsertService.LoadAsset, InsertService, item.Id)
 				if loaded and model then
@@ -580,7 +581,9 @@ function handlers.import_pack(args)
 	assert(#list > 0 or #results > 0, "no animations found for " .. id)
 	for _, a in list do
 		local good, result = pcall(function()
-			local seq = KeyframeSequenceProvider:GetKeyframeSequenceAsync(a.id):Clone() -- the original is a shared cache entry
+			local raw = KeyframeSequenceProvider:GetKeyframeSequenceAsync(a.id)
+			assert(raw, "Roblox returned no keyframe sequence")
+			local seq = raw:Clone() -- the original is a shared cache entry
 			assert(#seq:GetKeyframes() > 0, "Roblox returned an empty animation")
 			for _, pose in seq:GetDescendants() do
 				if pose:IsA("Pose") and pose.Weight > 0 and not joints[pose.Name] then
