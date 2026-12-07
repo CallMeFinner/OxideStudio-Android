@@ -8964,7 +8964,7 @@ mod saved_terrain_tests {
             };
             assert!(ops.is_empty());
             let inst = dom.get_by_ref_mut(terrain).unwrap();
-            assert_eq!(super::write_live_terrain(inst, &mut lods, chunks), 1);
+            assert_eq!(super::write_live_terrain(inst, &mut lods, chunks).0, 1);
             let grid = Voxels::from_dom(&dom).expect("Terrain has a SmoothGrid").unwrap();
             assert_eq!(grid.get_raw([11, 9, 11]).0, expected);
             if expected != 0 {
