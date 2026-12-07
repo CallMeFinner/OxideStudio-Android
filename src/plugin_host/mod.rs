@@ -1228,7 +1228,11 @@ impl PluginHost {
                 break;
             }
         }
-        if loaded_any && deferred_cmds.is_empty() {
+        #[cfg(target_os = "android")]
+        let all_loaded = deferred_cmds.is_empty();
+        #[cfg(not(target_os = "android"))]
+        let all_loaded = self.cmds.is_empty();
+        if loaded_any && all_loaded {
             vm::start_later(&e.rt);
             e.rt.dispatch_unbounded();
         } else if loaded_any {
