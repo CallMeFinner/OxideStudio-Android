@@ -473,7 +473,8 @@ impl Game {
         let move_sunk = menu || self.gui.pointer_over_sink();
         if let Some(s) = self.play.as_mut() {
             if !menu {
-                s.mouse_delta += glam::Vec2::new(d.x, d.y);
+                let scale = rustudio_core::rustudio_settings::play_mouse_sensitivity();
+                s.mouse_delta += glam::Vec2::new(d.x * scale, d.y * scale);
             }
             if moved || (!menu && d != Vec2::ZERO) {
                 s.mouse_moved = true;

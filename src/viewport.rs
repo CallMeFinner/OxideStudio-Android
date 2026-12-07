@@ -1561,14 +1561,14 @@ impl Editor {
                     } else {
                         1.0
                     };
-                    self.game.cam.rotate(d.x * sens, d.y * sens);
+                    self.game.cam.rotate(d.x * sens, d.y * sens, &crate::studio_settings::camera_prefs());
                 }
             }
             if resp.dragged_by(PointerButton::Middle) {
                 self.game.cam.pan(delta.x, delta.y, &crate::studio_settings::camera_prefs());
             }
             if alt && resp.dragged_by(PointerButton::Primary) && self.drag.is_none() && !over_core_gui {
-                self.game.cam.orbit(delta.x, delta.y);
+                self.game.cam.orbit(delta.x, delta.y, &crate::studio_settings::camera_prefs());
             }
         }
         // Editor virtual joystick (left side) & right-side touch camera rotation (Edit mode only).
