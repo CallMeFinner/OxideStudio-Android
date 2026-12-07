@@ -536,7 +536,13 @@ impl SunShadows {
             // Wait for 4 idle frames on Android before flushing all staggered
             // cascades so a single reused PlayWorker frame never causes a 4-cascade spike.
             let settle_flush = allow_settle && stale_dyn;
-            let want = turn || settle_flush || self.drawn[i] != Some(now);
+            let cam_dirty = self.drawn[i] != Some(now);
+            let cam_turn = if cfg!(target_os = "android") && !cold_start {
+                cam_dirty && [f % 3 == 0, f % 6 == 1, f % 12 == 3, f % 24 == 7][i]
+            } else {
+                cam_dirty
+            };
+            let want = turn || settle_flush || cam_turn;
             let due = want && android_budget > 0;
             if due {
                 android_budget -= 1;

@@ -2569,7 +2569,12 @@ impl Game {
         // Studio's scene environment probe (env_probe.rs): the PBR
         // technologies' 128 px indoor reflection cube.
         // Skip on PowerVR to avoid per-frame CPU raycasts + cubemap convolution passes.
-        let probe = (!is_powervr && quality.is_none_or(|p| p.detail() >= 2.0) && globals.env_spec[2] > 0.5 && std::env::var_os("RUSTUDIO_NO_ENV_PROBE").is_none()).then(|| {
+        let no_env_probe = {
+            static NO_ENV_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *NO_ENV_PROBE.get_or_init(|| std::env::var_os("RUSTUDIO_NO_ENV_PROBE").is_some())
+        };
+        let skip_probe_orbit = cfg!(target_os = "android") && self.look_grab.is_some();
+        let probe = (!is_powervr && !skip_probe_orbit && quality.is_none_or(|p| p.detail() >= 2.0) && globals.env_spec[2] > 0.5 && !no_env_probe).then(|| {
             let _p = rustudio_core::bench::scope("env_probe");
             let revision = self.renderer.as_ref().map_or(0, |r| r.static_gen());
             let now = rustudio_core::sim_clock::since(started).as_secs_f64();

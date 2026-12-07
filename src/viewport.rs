@@ -1550,7 +1550,8 @@ impl Editor {
                     .or_else(|| i.pointer.interact_pos())
                     .or_else(|| i.pointer.hover_pos())
             });
-            let over_core_gui = self.ui.show_gui
+            let over_core_gui = self.game.look_grab.is_none()
+                && self.ui.show_gui
                 && core_hit_pos.is_some_and(|p| self.plugin_ui.core_pointer_over_interactive_or_opaque(p));
             let allow_look = self.game.look_grab.is_some() || !over_core_gui;
             if allow_look {
@@ -1957,15 +1958,18 @@ impl Editor {
                     || rustudio_engine::gui::share().adorn_hot
                     || { let _ch = rustudio_engine::gui::share_channel(1); rustudio_engine::gui::share().adorn_hot }
                     || (!driving
+                        && !camera_moving
                         && self.ui.show_gui
                         && pointer.is_some_and(|p| self.gui_overlay_handle_at(rect, p).is_some()))
                     || (!driving
+                        && !camera_moving
                         && self.ui.show_gui
                         && pointer.is_some_and(|p| self.plugin_ui.core_pointer_over_interactive_or_opaque(p)))
                     || (!driving
+                        && !camera_moving
                         && !self.plugins.is_idle()
                         && (!self.virtual_mouse.has_active_touch()
-                            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed()))
+                            || ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_pressed()))
                         && pointer.is_some_and(|p| self.plugin_touch_hits_adornment_cached(rect, p))),
                 joystick: joystick_zone,
                 joystick_touch: self.editor_joystick.active_touch(),
@@ -2086,7 +2090,7 @@ impl Editor {
         // CoreGui button, a handle or an active plugin's mouse took is not
         // the selection tool's.
         let plugin_took = if !playing {
-            let allow_input = !modal_open && !press_started_on_overlay;
+            let allow_input = !modal_open && !press_started_on_overlay && !camera_moving;
             let took = self.plugin_viewport(&ctx, &painter, rect, &resp, show_gui, allow_input);
             if allow_input {
                 self.plugin_keys(&ctx);
@@ -2314,7 +2318,8 @@ impl Editor {
             }
         }
 
-        if !plugin_owns_viewport && !modal_open && !press_started_on_overlay && !pointer_on_overlay && !ui_scrolling && self.game.look_ended_frame != self.game.frame_no {
+        let over_core_menu = show_gui && pointer.is_some_and(|p| self.plugin_ui.core_pointer_over_interactive_or_opaque(p));
+        if !plugin_owns_viewport && !plugin_took && !over_core_menu && !modal_open && !press_started_on_overlay && !pointer_on_overlay && !ui_scrolling && self.game.look_ended_frame != self.game.frame_no {
             self.viewport_context_menu(ui, &resp);
         }
 

@@ -1638,7 +1638,7 @@ impl Gui {
                 let class = class.as_str();
                 RootProps {
                     // ZIndexBehavior: Global 0, Sibling 1 (Roblox Studio defaults ScreenGui to Sibling).
-                    global_z: enum_u32(d.prop(g, "ZIndexBehavior")).unwrap_or(if class == "ScreenGui" { 1 } else { 0 }) == 0,
+                    global_z: enum_u32(d.prop(g, "ZIndexBehavior")).unwrap_or(0) == 0,
                     screen_gui: class == "ScreenGui",
                     clips: doc::is_a(class, "PluginGui")
                         || boolp(d, g, "ClipsDescendants", class == "SurfaceGui"),
@@ -2843,8 +2843,14 @@ impl Gui {
                 .collect(),
             None => Vec::new(),
         };
-        let top = under.iter().rev().find(|h| h.sink).cloned();
-        self.last_over_sink = top.is_some() || self.scrollbar_drag.is_some();
+        let top_sink = under.iter().rev().find(|h| h.sink).cloned();
+        let top = under
+            .iter()
+            .rev()
+            .find(|h| h.button || h.textbox)
+            .cloned()
+            .or_else(|| top_sink.clone());
+        self.last_over_sink = top_sink.is_some() || self.scrollbar_drag.is_some();
         self.last_wheel_sunk = false;
         // GUI coordinates: from the view's top-left, below the top bar inset (as InputObject.Position).
         let inset = self.input_inset.unwrap_or(mech::GUI_TOP_INSET);
@@ -4030,7 +4036,7 @@ impl Gui {
                 r = r.intersect(cr);
             }
             r = r.intersect(clip_rect);
-            if !r.is_positive() || r.width() * r.height() > clip_area * 0.65 {
+            if !r.is_positive() || r.width() * r.height() > clip_area * 0.95 {
                 continue;
             }
             let overlaps_scroll = h.scroll_ancestor.is_some()

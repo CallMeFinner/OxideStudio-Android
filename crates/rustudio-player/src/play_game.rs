@@ -339,7 +339,7 @@ pub fn fire_gui_events(rt: &Runtime, events: Vec<rustudio_engine::gui::GuiEvent>
                         .ok()
                         .is_some_and(|w| w.listening.contains(&r));
                     if !listening {
-                        return;
+                        continue;
                     }
                 }
                 let vals: Vec<Value> = args

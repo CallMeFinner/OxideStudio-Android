@@ -8305,9 +8305,9 @@ impl Renderer {
                         view: &target.see,
                         depth_slice: None,
                         resolve_target: None,
-                        // (not cleared: only the tiles written below are
-                        // drawn into and decoded, SeeBounds)
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        // Clear to transparent in on-chip tile memory (zero-bandwidth
+                        // on Mali/Adreno TBDR instead of full-screen DRAM LoadOp::Load).
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                     })],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,

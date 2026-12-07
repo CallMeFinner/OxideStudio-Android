@@ -478,6 +478,17 @@ impl VirtualMousePad {
                     Event::PointerMoved(_) | Event::PointerButton { .. } | Event::PointerGone
                 )
             });
+        } else if active_pad_touch {
+            if let Some(pad) = self.pad_rect {
+                // Even when another finger is touching outside the pad, strip synthetic
+                // pointer events whose coordinates fall inside the virtual touchpad so
+                // RMB/LMB pad taps never leak as press_origin on the overlay.
+                kept.retain(|e| match e {
+                    Event::PointerMoved(p) => !pad.contains(*p),
+                    Event::PointerButton { pos, .. } => !pad.contains(*pos),
+                    _ => true,
+                });
+            }
         }
         raw.events = kept;
 
