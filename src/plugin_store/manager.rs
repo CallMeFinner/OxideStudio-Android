@@ -166,7 +166,7 @@ pub fn session_of(client: &SharedClient) -> Option<(Session, u64)> {
 impl PluginManager {
     pub fn new(mut store: Store, runtime: Box<dyn PluginRuntime>) -> PluginManager {
         permissions::init(store.installed_dir().join("PluginPermissions.json"));
-        let mut safe_mode = false;
+        let safe_mode = false;
         let mut safe_mode_suspect = None;
         let mut startup_lines = Vec::new();
 
@@ -190,16 +190,16 @@ impl PluginManager {
             }
         }
 
+        // Consume any Android ANR exit flag without disabling all plugins.
+        // Actual plugin-induced crashes/ANRs during load are already isolated to the
+        // single offending plugin by `plugin_boot_guard.json` above.
         for flag_path in anr_flag_paths(&store.root) {
             if flag_path.exists() {
                 let _ = std::fs::remove_file(&flag_path);
-                if !safe_mode {
-                    safe_mode = true;
-                    startup_lines.push(Line {
-                        level: watcher::Level::Info,
-                        text: "Plugin Safe Mode: previous session froze/ANR'd — auto-loading plugins paused (none were deleted).".into(),
-                    });
-                }
+                startup_lines.push(Line {
+                    level: watcher::Level::Info,
+                    text: "Previous session exited with an ANR; crash log saved and plugins preserved.".into(),
+                });
             }
         }
 
@@ -395,11 +395,7 @@ impl PluginManager {
         for flag_path in anr_flag_paths(&self.store.root) {
             if flag_path.exists() {
                 let _ = std::fs::remove_file(&flag_path);
-                if !self.safe_mode {
-                    self.safe_mode = true;
-                    self.startup.clear();
-                    self.info("Plugin Safe Mode: previous session froze/ANR'd — auto-loading plugins paused (none were deleted).");
-                }
+                self.info("Previous session exited with an ANR; crash log saved and plugins preserved.");
             }
         }
         if !self.started && self.loading_on() && can_execute_plugins {
@@ -1596,8 +1592,8 @@ mod tests {
     }
 
     #[test]
-    fn anr_flag_enables_safe_mode_skips_startup_and_exit_loads_all() {
-        let root = tmp("anr-safe-mode");
+    fn generic_anr_flag_without_boot_guard_preserves_and_loads_plugins() {
+        let root = tmp("anr-preserves-plugins");
         let dir = root.join("Plugins");
         std::fs::create_dir_all(&dir).unwrap();
         let alpha = dir.join("alpha.lua");
@@ -1612,22 +1608,13 @@ mod tests {
 
         let store = Store::open(root.clone(), dir.clone(), 0);
         let mut m = PluginManager::new(store, Box::new(NoRuntime::default()));
-        assert!(m.safe_mode, "ANR flag must enable safe mode");
+        assert!(
+            !m.safe_mode,
+            "generic ANR without plugin_boot_guard must not hide/disable all plugins"
+        );
         assert!(!anr_flag.exists(), "ANR flag should be consumed on startup");
 
-        for f in 1..6 {
-            m.tick(None, f, true);
-        }
-        assert!(
-            m.runtime.loaded().is_empty(),
-            "safe mode must skip auto-loading plugins on startup"
-        );
-
-        m.exit_safe_mode_and_load_all();
-        assert!(!m.safe_mode);
-        assert!(m.safe_mode_suspect.is_none());
-
-        for f in 6..15 {
+        for f in 1..15 {
             m.tick(None, f, true);
         }
         assert_eq!(m.runtime.loaded(), ["user_alpha.lua", "user_beta.lua"]);

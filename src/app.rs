@@ -6946,14 +6946,15 @@ impl RustudioApp {
             let mut viewer = Viewer { ed: &mut self.ed, window: None, windows: &windows };
             self.mobile_windows.show(&ctx, dock_rect, modal_open, |ui, tab| viewer.ui(ui, tab))
         };
-        ctx.data_mut(|d| {
+        let sep_drag_ended = ctx.data_mut(|d| {
             let sep_now = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged_this_frame")).unwrap_or(false);
             let prev = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false);
             d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), sep_now);
-            if prev && !sep_now {
-                ctx.request_repaint();
-            }
+            prev && !sep_now
         });
+        if sep_drag_ended {
+            ctx.request_repaint();
+        }
         // Apply floating window rail restores after `mobile_windows.show` so the restored
         // window is not clamped against the click-frame dock_rect shrunken by the collapse rail.
         let deferred_restore_floating = ctx.data_mut(|d| {
@@ -7710,14 +7711,15 @@ impl RustudioApp {
                 _ => {}
             },
         );
-        ctx.data_mut(|d| {
+        let sep_drag_ended = ctx.data_mut(|d| {
             let sep_now = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged_this_frame")).unwrap_or(false);
             let prev = d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false);
             d.insert_temp(egui::Id::new("egui_dock_separator_dragged"), sep_now);
-            if prev && !sep_now {
-                ctx.request_repaint();
-            }
+            prev && !sep_now
         });
+        if sep_drag_ended {
+            ctx.request_repaint();
+        }
         for action in mobile_actions {
             match action {
                 crate::mobile_windows::MobileWindowAction::DockBack(tab) => {
