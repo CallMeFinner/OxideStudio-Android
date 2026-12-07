@@ -1339,7 +1339,7 @@ local function drag_step(kind, x, y)
             pcall(function() dd.DragRotation = rot end)
         else
             local use_scale = rs == Enum.UIDragDetectorResponseStyle.Scale or rs == Enum.UIDragDetectorResponseStyle.CustomScale
-            local ps = o.Parent:IsA("GuiBase2d") and o.Parent.AbsoluteSize or Vector2.one
+            local ps = if o.Parent and o.Parent:IsA("GuiBase2d") then o.Parent.AbsoluteSize else Vector2.one
             local pw, ph = math.max(ps.X, 1), math.max(ps.Y, 1)
             if use_scale then
                 du = UDim2.fromScale(du.X.Scale + du.X.Offset / pw, du.Y.Scale + du.Y.Offset / ph)

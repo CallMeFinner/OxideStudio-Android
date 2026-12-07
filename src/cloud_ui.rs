@@ -281,6 +281,13 @@ enum Msg {
         subject_id: u64,
         result: Result<(), String>,
     },
+    CollaboratorRoleUpdated {
+        universe_id: u64,
+        subject_type: String,
+        subject_id: u64,
+        new_action: String,
+        result: Result<(), String>,
+    },
     TeamCreateFallbackEnableResult {
         universe_id: u64,
         place_id: u64,
@@ -2316,6 +2323,23 @@ impl Editor {
                             if let Some(o) = self.game.doc.cloud.as_mut().filter(|o| o.universe_id == universe_id) {
                                 o.team_create = Some(enabled);
                             }
+                            for tab in &mut self.open_places {
+                                if tab.cloud_origin.as_ref().is_some_and(|o| o.universe_id == universe_id) {
+                                    tab.is_team_create = enabled;
+                                    if let Some(o) = tab.cloud_origin.as_mut() {
+                                        o.team_create = Some(enabled);
+                                    }
+                                    if !enabled && tab.title.ends_with(" (Live)") {
+                                        tab.title.truncate(tab.title.len() - " (Live)".len());
+                                    }
+                                }
+                            }
+                            if !enabled && self.live_team_create_ids().is_some_and(|(u, _)| u == universe_id) {
+                                self.drop_live_session();
+                                if self.game.doc.title.ends_with(" (Live)") {
+                                    self.game.doc.title.truncate(self.game.doc.title.len() - " (Live)".len());
+                                }
+                            }
                             let label = if enabled { "enabled" } else { "disabled" };
                             self.cloud.collab_manage.feedback = Some((
                                 true,
@@ -2462,6 +2486,25 @@ impl Editor {
                             });
                             self.cloud.collab_manage.feedback = Some((true, "Collaborator removed.".into()));
                             self.info(format!("Removed collaborator {subject_type} {subject_id} from experience {universe_id}"));
+                        }
+                        Err(e) => {
+                            self.cloud.collab_manage.feedback = Some((false, e.clone()));
+                            self.error(e);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                Msg::CollaboratorRoleUpdated { universe_id, subject_type, subject_id, new_action, result } => {
+                    self.cloud.collab_manage.busy = false;
+                    match result {
+                        Ok(()) => {
+                            if let Some(c) = self.cloud.collab_manage.collaborators.iter_mut().find(|c| {
+                                c.subject_type == subject_type && c.subject_id == subject_id
+                            }) {
+                                c.action = new_action.clone();
+                            }
+                            self.cloud.collab_manage.feedback = Some((true, format!("Updated role to {new_action}.")));
+                            self.info(format!("Updated collaborator {subject_type} {subject_id} to {new_action} for experience {universe_id}"));
                         }
                         Err(e) => {
                             self.cloud.collab_manage.feedback = Some((false, e.clone()));
@@ -3461,6 +3504,7 @@ impl Editor {
                                             }
                                             other => {
                                                 log::warn!("Team Create (place={}): script draft commit rejected (request={request}, script={script:#x}, status={other})", live.place);
+                                                live.drafts.rejected(script);
                                                 self.error(format!("The server rejected the script commit (status {other}); your draft was retained"));
                                             }
                                         }
@@ -4444,6 +4488,7 @@ impl Editor {
         let mut want_refresh: Option<u64> = None;
         let mut want_invite: Option<(u64, String, String)> = None;
         let mut want_remove: Option<(u64, String, u64, String)> = None;
+        let mut want_role_change: Option<(u64, String, u64, String, String)> = None;
         let mut want_publish = false;
         let mut want_load_friends: Option<u64> = None;
         let mut want_search: Option<String> = None;
@@ -4969,11 +5014,32 @@ impl Editor {
                                                             } else {
                                                                 pal.success
                                                             };
-                                                            ui.label(
-                                                                egui::RichText::new(format!("[{}]", c.action))
-                                                                    .small()
-                                                                    .color(badge_col),
-                                                            );
+                                                            let next_action = if c.action.eq_ignore_ascii_case("Edit") {
+                                                                "Play"
+                                                            } else {
+                                                                "Edit"
+                                                            };
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !busy,
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new(format!("[{}]", c.action))
+                                                                            .small()
+                                                                            .color(badge_col),
+                                                                    )
+                                                                    .frame(false),
+                                                                )
+                                                                .on_hover_text(format!("Click to switch role to {next_action}"))
+                                                                .clicked()
+                                                            {
+                                                                want_role_change = Some((
+                                                                    u,
+                                                                    c.subject_type.clone(),
+                                                                    c.subject_id,
+                                                                    c.action.clone(),
+                                                                    next_action.to_string(),
+                                                                ));
+                                                            }
                                                         },
                                                     );
                                                 },
@@ -5139,6 +5205,32 @@ impl Editor {
                         universe_id: u,
                         subject_type: stype,
                         subject_id: sid,
+                        result: Err("Sign in to Roblox first.".into()),
+                    });
+                }
+            });
+        }
+        if let Some((u, stype, sid, old_action, new_action)) = want_role_change {
+            self.cloud.collab_manage.busy = true;
+            self.cloud.collab_manage.feedback = None;
+            let api = self.cloud.factory(self.game.account.shared_client());
+            self.cloud.spawn(api, move |a, tx| {
+                if let Some(a) = a {
+                    let _ = tx.send(Msg::CollaboratorRoleUpdated {
+                        universe_id: u,
+                        subject_type: stype.clone(),
+                        subject_id: sid,
+                        new_action: new_action.clone(),
+                        result: a
+                            .update_collaborator_role(u, &stype, sid, &old_action, &new_action)
+                            .map_err(|e| e.to_string()),
+                    });
+                } else {
+                    let _ = tx.send(Msg::CollaboratorRoleUpdated {
+                        universe_id: u,
+                        subject_type: stype,
+                        subject_id: sid,
+                        new_action,
                         result: Err("Sign in to Roblox first.".into()),
                     });
                 }

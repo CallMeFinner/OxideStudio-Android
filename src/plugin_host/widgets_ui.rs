@@ -2864,6 +2864,7 @@ impl Editor {
                                         "CylinderHandleAdornment" => {
                                             let h = num_prop("Height", 1.0) * 0.5;
                                             let r_ad = num_prop("Radius", 1.0);
+                                            let r_ad = if r_ad.is_finite() && r_ad > 0.0 { r_ad } else { 0.0 };
                                             let inner_r = num_prop("InnerRadius", 0.0).clamp(0.0, r_ad);
                                             let ring_r = if inner_r > 1e-4 { (r_ad + inner_r) * 0.5 } else { r_ad };
                                             const RING_SEGS: usize = 16;

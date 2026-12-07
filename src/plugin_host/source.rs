@@ -556,7 +556,9 @@ fn populate_luau_dir(dom: &mut WeakDom, parent: Ref, dir: &Path, is_plugin_root:
 
 fn strip_luau_suffix(name: &str) -> String {
     for suffix in [".server.luau", ".server.lua", ".client.luau", ".client.lua", ".luau", ".lua"] {
-        if name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
+        if name.len() > suffix.len()
+            && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+        {
             return name[..name.len() - suffix.len()].to_string();
         }
     }

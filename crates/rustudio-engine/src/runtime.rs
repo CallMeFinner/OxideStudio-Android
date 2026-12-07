@@ -4453,7 +4453,7 @@ fn newindex_routed(
     }
     if class == "Humanoid" && canon == "Health" {
         let max = match world(lua)?.d().prop(r, "MaxHealth") {
-            Some(Variant::Float32(m)) => m,
+            Some(Variant::Float32(m)) => m.max(0.0),
             _ => 100.0,
         };
         let old = match world(lua)?.d().prop_key(r, info.canon) {
