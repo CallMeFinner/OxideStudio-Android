@@ -1065,10 +1065,10 @@ impl VirtualMousePad {
             painter.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), text_col);
         };
 
-        paint_btn(lmb_rect, "LMB", lmb_active);
+        paint_btn(lmb_rect, "Left", lmb_active);
         paint_btn(lock_rect, if drag_lock { "Locked" } else { "Lock" }, drag_lock);
-        paint_btn(rmb_rect, "RMB", rmb_active);
-        paint_btn(mmb_rect, "MMB", mmb_active);
+        paint_btn(rmb_rect, "Right", rmb_active);
+        paint_btn(mmb_rect, "Mid", mmb_active);
 
         // Crisp diagonal resize grip ticks in the bottom-right corner.
         let grip_col = apply_opacity(

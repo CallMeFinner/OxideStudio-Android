@@ -3315,7 +3315,7 @@ fn gizmo_updates(drag: &GizmoDrag, dir: Vec3, d: f32, symmetric: bool, uniform: 
 const SELECTOR_FACES: [(&str, &str, Vec3, Vec3, Vec3); 6] = [
     ("Right", "view.right", Vec3::X, Vec3::NEG_Z, Vec3::Y),
     ("Left", "view.left", Vec3::NEG_X, Vec3::Z, Vec3::Y),
-    ("Top", "view.top", Vec3::Y, Vec3::NEG_X, Vec3::NEG_Z),
+    ("Top", "view.top", Vec3::Y, Vec3::NEG_X, Vec3::Z),
     ("Bottom", "view.bottom", Vec3::NEG_Y, Vec3::NEG_X, Vec3::NEG_Z),
     ("Back", "view.back", Vec3::Z, Vec3::X, Vec3::Y),
     ("Front", "view.front", Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y),

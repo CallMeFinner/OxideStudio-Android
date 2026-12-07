@@ -5489,7 +5489,7 @@ impl eframe::App for RustudioApp {
             // never stalls on dozens of queued intermediate Move events.
             coalesce_touch_moves(&mut raw.events);
             let kb_open = self.keyboard.height(ctx) > 0.0;
-            self.ed.virtual_mouse.process_touches(ctx, raw, &self.ed.game.touch.zones, kb_open);
+            self.ed.virtual_mouse.process_touches(ctx, raw, &self.ed.game.touch.zones, kb_open || start_page);
             self.ed.game.touch.set_enabled(!start_page, raw);
             self.ed.game.touch.filter(ctx, raw, self.ed.game.frame_no);
             // (the clipboard first: it swaps egui-winit's pastes, Ctrl+V,
@@ -6371,6 +6371,7 @@ impl RustudioApp {
         }
         // The Start Page replaces the editor's chrome until something opens.
         if ed.start_page_ui(ui) {
+            ed.virtual_mouse.show(&ctx, egui::Rect::NOTHING, true, &mut ed.game.touch.zones);
             ed.sync_orientation(false);
             ed.confirm_ui(&ctx);
             ed.import_error_modal(&ctx);
