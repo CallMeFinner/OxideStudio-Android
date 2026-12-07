@@ -2868,13 +2868,17 @@ impl Gui {
             }
             if inst.class == "ScreenGui" {
                 let si = enum_u32(d.prop(parent, "ScreenInsets"));
-                let (target, canvas, _) = self.screen_root(viewport, si, 0.0, [0.0; 4], false);
-                let origin = match target {
-                    input::Target::Screen(o) => o,
-                    _ => viewport.min,
+                let emulated = Self::device_emulator_enabled();
+                let eff_safe = if emulated { Self::device_emulator_safe_insets() } else { [0.0; 4] };
+                let ignore = !emulated || matches!(si, Some(0) | Some(1));
+                let inset = if ignore { 0.0 } else { mech::GUI_TOP_INSET };
+                let (target, canvas, _) = self.screen_root(viewport, si, inset, eff_safe, false);
+                let (origin, disp_scale) = match target {
+                    input::Target::Screen { origin: o, scale } => (o, scale),
+                    _ => (viewport.min, 1.0),
                 };
-                let base = Rect::from_min_size(origin, egui::vec2(canvas[0], canvas[1]));
-                let scale = self.ancestor_ui_scale(d, parent);
+                let base = Rect::from_min_size(origin, egui::vec2(canvas[0] * disp_scale, canvas[1] * disp_scale));
+                let scale = self.ancestor_ui_scale(d, parent) * disp_scale;
                 return walk::padded(d, parent, base, scale);
             }
             break;

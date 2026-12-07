@@ -4470,9 +4470,9 @@ impl Editor {
                         Some(Variant::Vector2(v)) => Vec2::new(v.x, v.y),
                         _ => Vec2::ZERO,
                     };
-                    let gui_viewport = rustudio_engine::gui::Gui::active_screen_rect(viewport, false);
-                    let parent_rect = self.game.gui.parent_rect_of(&self.game.doc, r, gui_viewport);
-                    let ui_scale = self.game.gui.ancestor_ui_scale(&self.game.doc, r);
+                    let disp_scale = rustudio_engine::gui::Gui::active_display_scale(viewport, false);
+                    let parent_rect = self.game.gui.parent_rect_of(&self.game.doc, r, viewport);
+                    let ui_scale = self.game.gui.ancestor_ui_scale(&self.game.doc, r) * disp_scale;
                     let mut extras = Vec::new();
                     if handle == GuiHandle::Move {
                         for &(sel_r, _) in &sel_guis {
@@ -4504,8 +4504,8 @@ impl Editor {
                             extras.push(GuiMultiDragItem {
                                 r: sel_r,
                                 orig_pos: ep,
-                                parent_rect: self.game.gui.parent_rect_of(&self.game.doc, sel_r, gui_viewport),
-                                ui_scale: self.game.gui.ancestor_ui_scale(&self.game.doc, sel_r),
+                                parent_rect: self.game.gui.parent_rect_of(&self.game.doc, sel_r, viewport),
+                                ui_scale: self.game.gui.ancestor_ui_scale(&self.game.doc, sel_r) * disp_scale,
                             });
                         }
                     }

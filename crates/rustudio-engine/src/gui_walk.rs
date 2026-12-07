@@ -1639,8 +1639,11 @@ impl<M: AutoText> Sizer<'_, M> {
                     let avail = (room - pl - pr).max(0.0);
                     if avail.is_finite() { inner.width().min(avail) } else { inner.width() }
                 } else {
-                    (room - pl - pr).max(inner.width())
+                    let w = (room - pl - pr).max(inner.width());
+                    if w <= 1.0 { f32::INFINITY } else { w }
                 }
+            } else if inner.width() <= 1.0 && room <= 1.0 {
+                f32::INFINITY
             } else {
                 inner.width()
             };
