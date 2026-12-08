@@ -794,7 +794,7 @@ impl Editor {
                 }
                 ClientGuide::ChatGpt => {
                     ui.label(
-                        RichText::new("Connect Rustudio to ChatGPT either as a native MCP Connector or via the Rustudio Custom GPT:")
+                        RichText::new("Connect Rustudio to ChatGPT using a native MCP Connector (or the Rustudio Custom GPT):")
                             .small()
                             .color(t.text_muted),
                     );
@@ -802,16 +802,53 @@ impl Editor {
 
                     sub_box_frame(t).show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            status_pill(ui, "1", alpha_tint(t.accent, 36), t.accent);
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("ChatGPT MCP Connector").size(12.5).strong().color(t.text));
+                                ui.label(RichText::new("Enable Developer Mode").size(12.0).strong().color(t.text));
                                 ui.label(
-                                    RichText::new("Paste the Permanent URL in Settings -> Connectors -> New Connector.")
+                                    RichText::new("In ChatGPT, open Settings -> Apps & Connectors -> Advanced settings and turn on Developer Mode.")
                                         .small()
                                         .color(t.text_dim),
                                 );
                             });
+                        });
+                    });
+
+                    ui.add_space(6.0);
+
+                    sub_box_frame(t).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            status_pill(ui, "2", alpha_tint(t.accent, 36), t.accent);
+                            ui.label(RichText::new("Create Connector & Paste Permanent URL").size(12.0).strong().color(t.text));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 copy_button(ui, t, "chatgpt_url", "Copy Permanent URL", &perm_url, true);
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Open Settings -> Connectors -> Create, paste the Permanent URL, and select Authentication: No authentication.")
+                                .small()
+                                .color(t.text_dim),
+                        );
+                        ui.add_space(3.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(&masked_url).monospace().size(11.0).color(t.text))
+                                .wrap(),
+                        );
+                    });
+
+                    ui.add_space(6.0);
+
+                    sub_box_frame(t).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            status_pill(ui, "3", alpha_tint(t.accent, 36), t.accent);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Keep the Tunnel Running").size(12.0).strong().color(t.text));
+                                ui.label(
+                                    RichText::new("Start the tunnel above before sending commands. On Android, Rustudio runs a background Foreground Service so MCP stays alive while switching apps.")
+                                        .small()
+                                        .color(t.text_dim),
+                                );
                             });
                         });
                     });
@@ -821,7 +858,7 @@ impl Editor {
                     sub_box_frame(t).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("Rustudio Custom GPT").size(12.5).strong().color(t.text));
+                                ui.label(RichText::new("Rustudio Custom GPT (Optional)").size(12.0).strong().color(t.text));
                                 ui.label(
                                     RichText::new("Paste your 100-character Connect Code directly into the chat.")
                                         .small()
