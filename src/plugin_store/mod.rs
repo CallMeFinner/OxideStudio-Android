@@ -337,7 +337,7 @@ impl Store {
         for m in &self.meta.plugin_metadata {
             if m.asset_version_id != 0 {
                 let f = self.version_file(m.plugin_asset_id, m.asset_version_id);
-                if f.exists() && verify_model_file(&f).is_err() {
+                if f.exists() && !is_valid_model_file(&f) {
                     let _ = std::fs::remove_file(&f);
                 }
             }
@@ -379,7 +379,7 @@ impl Store {
                 };
                 let rbxm = vp.join("Plugin.rbxm");
                 if rbxm.exists() {
-                    if verify_model_file(&rbxm).is_ok() {
+                    if is_valid_model_file(&rbxm) {
                         valid_versions.push(vid);
                     } else {
                         let _ = std::fs::remove_file(&rbxm);

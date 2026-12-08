@@ -1117,7 +1117,7 @@ impl PluginHost {
         let pending = self.sync.take(doc);
         let cmds = std::mem::take(&mut self.cmds);
         #[cfg(target_os = "android")]
-        let deferred_cmds = &mut self.cmds;
+        let _ = &self.cmds;
         let specs = &mut self.specs;
         let log = &mut self.log;
         let deferred_rev = &mut self.deferred_rev;
@@ -1138,12 +1138,7 @@ impl PluginHost {
         let lent = pending.fire(&e.rt);
         pre(&e.rt);
         let mut loaded_any = false;
-        #[cfg(target_os = "android")]
-        let tick_start = std::time::Instant::now();
-        let mut cmds_iter = cmds.into_iter().peekable();
-        while let Some(c) = cmds_iter.next() {
-            #[cfg(target_os = "android")]
-            let is_load = matches!(c, Cmd::Load(_) | Cmd::Reload(_));
+        for c in cmds {
             match c {
                 Cmd::Load(id) => loaded_any |= run_load(&e.rt, specs, id, log),
                 Cmd::Wake(id) => {
@@ -1218,24 +1213,9 @@ impl PluginHost {
                     }
                 }
             }
-            #[cfg(target_os = "android")]
-            if is_load && tick_start.elapsed().as_millis() >= 1500 {
-                if cmds_iter.peek().is_some() {
-                    let mut rest: Vec<Cmd> = cmds_iter.collect();
-                    rest.append(deferred_cmds);
-                    *deferred_cmds = rest;
-                }
-                break;
-            }
         }
-        #[cfg(target_os = "android")]
-        let all_loaded = deferred_cmds.is_empty();
-        #[cfg(not(target_os = "android"))]
-        let all_loaded = self.cmds.is_empty();
-        if loaded_any && all_loaded {
+        if loaded_any {
             vm::start_later(&e.rt);
-            e.rt.dispatch_unbounded();
-        } else if loaded_any {
             e.rt.dispatch_unbounded();
         }
         if !pending_triggers.is_empty() {

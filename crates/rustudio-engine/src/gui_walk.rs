@@ -2802,7 +2802,23 @@ impl Walk<'_, '_> {
                 ((c.a() as f32 * a).round() as u32).min(255) as u8,
             )
         };
+        let inner_non_rounded = if grad.is_none() {
+            rads.map(|rs| {
+                let max_r = rs.iter().copied().fold(0.0_f32, f32::max);
+                Rect::from_min_max(
+                    Pos2::new(rect.min.x + max_r, rect.min.y + max_r),
+                    Pos2::new(rect.max.x - max_r, rect.max.y - max_r),
+                )
+            })
+        } else {
+            None
+        };
         for item in &mut self.items[start..] {
+            if let Some(inner) = inner_non_rounded {
+                if inner.is_positive() && inner.contains_rect(item.shape.visual_bounding_rect()) {
+                    continue;
+                }
+            }
             item.tess = Arc::new(std::sync::OnceLock::new());
             if let Some(ref gr) = grad {
                 match &mut item.shape {

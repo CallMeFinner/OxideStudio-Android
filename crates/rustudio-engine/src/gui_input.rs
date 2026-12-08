@@ -169,6 +169,9 @@ impl Default for DeviceEmulatorConfig {
     }
 }
 
+static DEVICE_EMULATOR_ENABLED_ATOMIC: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn device_emulator_state() -> &'static std::sync::RwLock<DeviceEmulatorConfig> {
     static STATE: std::sync::OnceLock<std::sync::RwLock<DeviceEmulatorConfig>> =
         std::sync::OnceLock::new();
@@ -1007,15 +1010,14 @@ impl Gui {
     }
 
     /// Returns whether the Edit-mode Device Emulator is currently enabled.
+    #[inline]
     pub fn device_emulator_enabled() -> bool {
-        device_emulator_state()
-            .read()
-            .map(|c| c.enabled)
-            .unwrap_or(false)
+        DEVICE_EMULATOR_ENABLED_ATOMIC.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Enables or disables the Edit-mode Device Emulator.
     pub fn set_device_emulator_enabled(enabled: bool) {
+        DEVICE_EMULATOR_ENABLED_ATOMIC.store(enabled, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut c) = device_emulator_state().write() {
             c.enabled = enabled;
         }
@@ -1025,6 +1027,7 @@ impl Gui {
     pub fn toggle_device_emulator() -> bool {
         if let Ok(mut c) = device_emulator_state().write() {
             c.enabled = !c.enabled;
+            DEVICE_EMULATOR_ENABLED_ATOMIC.store(c.enabled, std::sync::atomic::Ordering::Relaxed);
             c.enabled
         } else {
             false
@@ -1693,9 +1696,16 @@ impl Gui {
             }
         }
         // Back to front: 3D GUIs (far first, AlwaysOnTop after), then ScreenGuis by DisplayOrder.
-        {
+        if roots.len() > 1 {
             let _sort = rustudio_core::bench::scope("gui_z_sort");
-            roots.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| b.dist.total_cmp(&a.dist)));
+            let mut keys: Vec<(i64, f32, usize)> = roots
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.order, r.dist, i))
+                .collect();
+            keys.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+            let mut slots: Vec<Option<Root>> = roots.into_iter().map(Some).collect();
+            roots = keys.into_iter().map(|(_, _, i)| slots[i].take().unwrap()).collect();
         }
         drop(place);
 
