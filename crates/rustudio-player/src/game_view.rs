@@ -652,8 +652,7 @@ impl Game {
             // On Android Playtest, skip periodic lightgrid/lightocc voxel rebuilds on
             // pure CFrame moves (characters, NPCs, physics parts) to eliminate 0.5s/1.5s
             // main-thread + GPU 3D-texture stutter spikes (structural/lighting edits still rebuild).
-            let non_char_moved = !(cfg!(target_os = "android") && self.is_playing());
-            if non_char_moved {
+            if !cfg!(target_os = "android") {
                 self.lighting.lightgrid_moves = true;
                 self.lighting.lightocc_dirty = true;
             }

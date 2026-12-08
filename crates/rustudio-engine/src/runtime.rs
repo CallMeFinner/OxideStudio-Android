@@ -723,10 +723,8 @@ mod interrupt_watchdog {
                         // SAFETY: registered VMs are alive until unregister,
                         // which takes this lock first.
                         unsafe {
-                            std::ptr::write_volatile(
-                                &mut (*cb).interrupt,
-                                Some(std::mem::transmute::<usize, Proc>(proc)),
-                            )
+                            let slot = &(*cb).interrupt as *const Option<Proc> as *const std::sync::atomic::AtomicUsize;
+                            (*slot).store(proc, std::sync::atomic::Ordering::Relaxed);
                         };
                     }
                 })
@@ -737,7 +735,10 @@ mod interrupt_watchdog {
     pub fn disarm(cb: usize) {
         if cb != 0 {
             let cb = cb as *mut ffi::lua_Callbacks;
-            unsafe { std::ptr::write_volatile(&mut (*cb).interrupt, None) };
+            unsafe {
+                let slot = &(*cb).interrupt as *const Option<Proc> as *const std::sync::atomic::AtomicUsize;
+                (*slot).store(0, std::sync::atomic::Ordering::Relaxed);
+            };
         }
     }
 
@@ -6278,10 +6279,17 @@ local function require_impl(m, script)
         local main = asset_modules[id]
         if not main then
             if asset_loading[id] then
-                while asset_loading[id] do task.wait() end
+                while asset_loading[id] do
+                    local loader = asset_loading[id]
+                    if type(loader) == "thread" and coroutine.status(loader) == "dead" then
+                        asset_loading[id] = nil
+                        break
+                    end
+                    task.wait()
+                end
                 main = asset_modules[id]
             else
-                asset_loading[id] = true
+                asset_loading[id] = running() or true
                 local ok, model = pcall(function()
                     return game:GetService("InsertService"):LoadAsset(id)
                 end)
@@ -6339,7 +6347,16 @@ local function require_impl(m, script)
                 error("Requested module was required recursively", 0)
             end
         end
-        while loading[m] do task.wait() end
+        while loading[m] do
+            local cur = loading[m]
+            if cur and type(cur.thread) == "thread" and coroutine.status(cur.thread) == "dead" then
+                loading[m] = nil
+                loading_stack[cur.thread] = nil
+                if loaded[m] == nil then loaded[m] = FAILED end
+                break
+            end
+            task.wait()
+        end
         v = loaded[m]
         if v ~= nil and v ~= FAILED then return (if v == NIL_RESULT then nil else v) end
         error("Requested module experienced an error while loading", 0)
@@ -8565,6 +8582,33 @@ fn resume_thread_timed(lua: &Lua, th: &Thread, args: Vec<Value>) {
 }
 
 /// Resumes a coroutine under the script timeout, routing errors to Output.
+pub fn with_budget<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
+    struct Guard<'a> {
+        lua: &'a Lua,
+        outermost: bool,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            if self.outermost {
+                if let Some(mut b) = self.lua.app_data_mut::<Budget>() {
+                    b.start = None;
+                }
+            }
+        }
+    }
+    let outermost = lua
+        .app_data_ref::<Budget>()
+        .is_some_and(|b| b.start.is_none());
+    if outermost {
+        let _ = crate::debugger::take_paused_duration();
+        if let Some(mut b) = lua.app_data_mut::<Budget>() {
+            b.start = Some(Instant::now());
+        }
+    }
+    let _guard = Guard { lua, outermost };
+    f()
+}
+
 pub fn resume(lua: &Lua, th: &Thread, args: Vec<Value>) {
     if th.status() != ThreadStatus::Resumable {
         return;
@@ -9501,7 +9545,7 @@ impl Runtime {
                 _ => "remote invoke failed".into(),
             };
             if th.status() == ThreadStatus::Resumable {
-                if let Err(e) = th.resume_error::<MultiValue>(msg) {
+                if let Err(e) = with_budget(lua, || th.resume_error::<MultiValue>(msg)) {
                     report(lua, &e);
                 }
             }

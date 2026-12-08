@@ -2214,7 +2214,10 @@ impl Editor {
                             }
                             if let Some(em) = &part.emissive_texture {
                                 let eid = register_tex_dedup("obj_e", em);
-                                sa = sa.with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(eid)));
+                                sa = sa
+                                    .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(eid)))
+                                    .with_property("EmissiveTint", Variant::Color3(Color3::new(1.0, 1.0, 1.0)))
+                                    .with_property("EmissiveStrength", Variant::Float32(1.0));
                             }
                             let _ = self.game.doc.insert(part_ref, sa);
                         }
@@ -2550,7 +2553,10 @@ impl Editor {
                                     }
                                     if let Some((_, em)) = &n.emissive_texture {
                                         let eid = register_tex_dedup("fbx_e", em);
-                                        sa = sa.with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(eid)));
+                                        sa = sa
+                                            .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(eid)))
+                                            .with_property("EmissiveTint", Variant::Color3(Color3::new(1.0, 1.0, 1.0)))
+                                            .with_property("EmissiveStrength", Variant::Float32(1.0));
                                     }
                                     let _ = self.game.doc.insert(part_ref, sa);
                                 }
@@ -5732,11 +5738,14 @@ impl RustudioApp {
 
     fn schedule_plugin_repaint(ed: &Editor, ctx: &egui::Context) {
         if !ed.place_loading() && !ed.on_start_page() && ed.plugins.needs_idle_tick() {
-            // When an interactive plugin widget like Roblox's AnimationClipEditor
-            // is open, keep RunService.Heartbeat ticking smoothly at display refresh
-            // rate so animation playback and timeline scrubbing never freeze or stutter.
-            let anim_plugin_open = ed.plugin_ui.has_open_animation_widget();
-            if anim_plugin_open {
+            let core_gui_active = ed
+                .game
+                .doc
+                .find_child(ed.game.doc.dom.root_ref(), "CoreGui")
+                .and_then(|cg| ed.game.doc.dom.get_by_ref(cg))
+                .is_some_and(|i| !i.children().is_empty());
+            let active_plugin_ui = ed.plugin_ui.has_open_animation_widget() || core_gui_active;
+            if active_plugin_ui {
                 ctx.request_repaint();
             } else {
                 ctx.request_repaint_after(PLUGIN_IDLE_INTERVAL);

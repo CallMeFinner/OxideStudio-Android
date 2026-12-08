@@ -436,7 +436,9 @@ impl EditSync {
             for m in list {
                 match m {
                     Mark::Tree(r) => {
-                        self.joint_cache.invalidate();
+                        if !rustudio_core::doc::in_unsaved_service(d, r) {
+                            self.joint_cache.invalidate();
+                        }
                         if seen.insert(r) {
                             let before = sink.trees.len();
                             let was_in = self.parents.contains_key(&r);

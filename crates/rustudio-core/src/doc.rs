@@ -1659,9 +1659,20 @@ impl Document {
                 }
             }
         } else {
-            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            crate::load_trace::mark(&format!("place read ({:.1} MB)", bytes.len() as f64 / 1e6));
-            Self::decode(&bytes)?
+            let streamed = std::fs::File::open(path)
+                .ok()
+                .and_then(|file| rbx_binary::from_reader(std::io::BufReader::new(file)).ok());
+            match streamed {
+                Some(dom) => {
+                    crate::load_trace::mark("place streamed (binary)");
+                    dom
+                }
+                None => {
+                    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    crate::load_trace::mark(&format!("place read ({:.1} MB)", bytes.len() as f64 / 1e6));
+                    Self::decode(&bytes)?
+                }
+            }
         };
         crate::load_trace::mark("place parsed");
         let kind = kind_from_ext.unwrap_or_else(|| infer_doc_kind(&dom));

@@ -42,6 +42,10 @@ pub fn prewarm_once(device: &wgpu::Device, queue: &wgpu::Queue, key: Key) {
 }
 
 fn prewarm_inner(device: &wgpu::Device, queue: &wgpu::Queue, key: Key, once: bool) {
+    if cfg!(target_os = "android") {
+        let _ = (device, queue, key, once);
+        return;
+    }
     {
         let mut p = pool();
         if p.making.contains(&key) || p.ready.iter().any(|(k, _)| *k == key) || (once && p.served.contains(&key)) {

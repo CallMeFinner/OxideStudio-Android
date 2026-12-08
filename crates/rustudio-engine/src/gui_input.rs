@@ -3144,7 +3144,8 @@ impl Gui {
             };
             {
                 let mut sh = super::share();
-                sh.mouse_edges.push((b, pressed, top.is_some()));
+                let gui_hit = if plugin { self.last_over_sink } else { top.is_some() };
+                sh.mouse_edges.push((b, pressed, gui_hit));
                 if sh.mouse_edges.len() > 64 {
                     sh.mouse_edges.remove(0);
                 }
