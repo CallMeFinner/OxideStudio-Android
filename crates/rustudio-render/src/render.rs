@@ -7189,11 +7189,10 @@ impl Renderer {
         // Stable index sorts using reusable `scratch.sort_order` (in-place
         // cycle permutation preserves each scratch Vec's allocated capacity).
         let sort_order = &mut scratch.sort_order;
-        let cam = frame.globals.cam_pos;
         let dyn_bucket = |r: &InstanceRaw| -> u32 {
-            let dx = r.r0[3] - cam[0];
-            let dy = r.r1[3] - cam[1];
-            let dz = r.r2[3] - cam[2];
+            let dx = r.r0[3] - cam.x;
+            let dy = r.r1[3] - cam.y;
+            let dz = r.r2[3] - cam.z;
             ((dx * dx + dy * dy + dz * dz).min(1.0e12) as u32) >> 10
         };
         sort_stable_by_with_order(dyn_opaque, sort_order, |a, b| {
