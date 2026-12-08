@@ -727,6 +727,10 @@ impl CloudsGpu {
 
     /// Draws the clouds over the sky inside the main MSAA scene pass, before
     /// opaque, terrain, water, glass and transparent passes.
+    pub fn is_active(&self) -> bool {
+        self.active && self.sized.is_some()
+    }
+
     pub fn draw_over_sky(
         &self,
         device: &wgpu::Device,

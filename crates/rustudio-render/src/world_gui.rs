@@ -722,7 +722,7 @@ fn beam_light(in: VOut) -> vec3<f32> {
             let m = textureSampleLevel(sun_atlas, sun_sampler, r.xy + p.xy * r.zw, 0.0);
             let z = 2.0 * p.z - 1.0;
             let ep = exp(EVSM_POS_EXP * z);
-            let en = -exp(-EVSM_NEG_EXP * z);
+            let en = -1.0 / ep;
             let mv = vec2<f32>(EVSM_POS_EXP, EVSM_NEG_EXP) * EVSM_SHADOW_BIAS * vec2<f32>(ep, en);
             let vp = max(m.y - m.x * m.x, mv.x * mv.x);
             let dp = ep - m.x;
@@ -877,7 +877,6 @@ pub struct SunCascades {
 
 pub struct WorldGuiPass {
     tone_buf: wgpu::Buffer,
-    staging: wgpu::util::StagingBelt,
     /// The sun's shadow cascades (sun_shadow.rs): the EVSM atlas.
     pub sun_atlas: wgpu::TextureView,
     sun_sampler: wgpu::Sampler,
@@ -978,13 +977,12 @@ enum Kind {
 }
 
 fn stage(
-    staging: &mut wgpu::util::StagingBelt,
+    queue: &wgpu::Queue,
     target: &wgpu::Buffer,
-    encoder: &mut wgpu::CommandEncoder,
     data: &[u8],
 ) {
-    if let Some(size) = wgpu::BufferSize::new(data.len() as u64) {
-        staging.write_buffer(encoder, target, 0, size).copy_from_slice(data);
+    if !data.is_empty() {
+        queue.write_buffer(target, 0, data);
     }
 }
 
@@ -1009,8 +1007,7 @@ fn fx_constants() -> String {
 /// of two) when it doesn't fit.
 fn fill(
     device: &wgpu::Device,
-    staging: &mut wgpu::util::StagingBelt,
-    encoder: &mut wgpu::CommandEncoder,
+    queue: &wgpu::Queue,
     slot: &mut Option<wgpu::Buffer>,
     usage: wgpu::BufferUsages,
     data: &[u8],
@@ -1028,7 +1025,7 @@ fn fill(
         }));
     }
     if let Some(b) = slot {
-        stage(staging, b, encoder, data);
+        stage(queue, b, data);
     }
 }
 
@@ -1646,7 +1643,6 @@ impl WorldGuiPass {
             sun_params: [0.0, 580.0, 0.05, 0.0],
             sun_cascades: Default::default(),
             tone_buf,
-            staging: wgpu::util::StagingBelt::new(device.clone(), 64 << 10),
             pipeline,
             has_vertex_ssbo,
             can_mip_gpu,
@@ -2028,15 +2024,14 @@ impl WorldGuiPass {
         }
         {
             let _scope = rustudio_core::bench::scope("fx_tone_write");
-            stage(&mut self.staging, &self.tone_buf, encoder, bytemuck::cast_slice(&u));
+            stage(&rs.queue, &self.tone_buf, bytemuck::cast_slice(&u));
         }
         let glass_upload = rustudio_core::bench::scope("fx_glass_upload");
-        // (storage bindings can't be empty)
         let st = wgpu::BufferUsages::STORAGE;
         let pad = [FxGlass::default()];
         let [g0, g1] = &mut self.glass;
-        fill(device, &mut self.staging, encoder, g0, st, bytemuck::cast_slice(if f.glass.is_empty() { &pad } else { &f.glass }));
-        fill(device, &mut self.staging, encoder, g1, st, bytemuck::cast_slice(if f.glass_idx.is_empty() { &[0u32][..] } else { &f.glass_idx }));
+        fill(device, &rs.queue, g0, st, bytemuck::cast_slice(if f.glass.is_empty() { &pad } else { &f.glass }));
+        fill(device, &rs.queue, g1, st, bytemuck::cast_slice(if f.glass_idx.is_empty() { &[0u32][..] } else { &f.glass_idx }));
         let (Some(g0), Some(g1)) = (&self.glass[0], &self.glass[1]) else { return None };
         drop(glass_upload);
         let views = [depth, &self.sun_atlas, &self.sun_grid];
@@ -2079,13 +2074,12 @@ impl WorldGuiPass {
         let [b0, b1, b2, b3, b4] = &mut self.bufs;
         if !indices.is_empty() {
             let _upload = rustudio_core::bench::scope("gui_world_mesh_upload");
-            fill(device, &mut self.staging, encoder, b0, v, bytemuck::cast_slice(&vertices));
-            fill(device, &mut self.staging, encoder, b1, i, bytemuck::cast_slice(&indices));
+            fill(device, &rs.queue, b0, v, bytemuck::cast_slice(&vertices));
+            fill(device, &rs.queue, b1, i, bytemuck::cast_slice(&indices));
         }
-        fill(device, &mut self.staging, encoder, b2, v, bytemuck::cast_slice(&f.strips));
-        fill(device, &mut self.staging, encoder, b3, i, bytemuck::cast_slice(&f.indices));
-        fill(device, &mut self.staging, encoder, b4, v, bytemuck::cast_slice(&f.particles));
-        self.staging.finish_and_recall_on_submit(encoder);
+        fill(device, &rs.queue, b2, v, bytemuck::cast_slice(&f.strips));
+        fill(device, &rs.queue, b3, i, bytemuck::cast_slice(&f.indices));
+        fill(device, &rs.queue, b4, v, bytemuck::cast_slice(&f.particles));
         Some(Upload { depth_bg, draws })
     }
 

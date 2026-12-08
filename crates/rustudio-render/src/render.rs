@@ -1853,12 +1853,12 @@ impl MaterialArrays {
         p
     }
 
-    fn new(device: &wgpu::Device, size: u32, capacity: u32, compact: bool) -> Self {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, capacity: u32, compact: bool) -> Self {
         let max_param_layers = if compact { MAT_PARAM_LAYERS_COMPACT } else { MAT_PARAM_LAYERS };
-        Self::with_params(device, size, capacity, max_param_layers, Self::default_params(compact))
+        Self::with_params(device, queue, size, capacity, max_param_layers, Self::default_params(compact))
     }
 
-    fn with_params(device: &wgpu::Device, size: u32, capacity: u32, max_param_layers: usize, params: Vec<[f32; 4]>) -> Self {
+    fn with_params(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, capacity: u32, max_param_layers: usize, params: Vec<[f32; 4]>) -> Self {
         // (OpenGL: a one-layer array would be made a plain 2D texture)
         let layers = if crate::gpu_caps::single_layer_arrays_break(device) { capacity.max(2) } else { capacity };
         let make = |label, format| {
@@ -1887,11 +1887,14 @@ impl MaterialArrays {
         let albedo = make("material albedo", wgpu::TextureFormat::Rgba8Unorm);
         let surface = make("material surface", wgpu::TextureFormat::Rgba8Unorm);
         let emission = make("material emission and tint", wgpu::TextureFormat::Rg8Unorm);
-        let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params_bytes = bytemuck::cast_slice(&params);
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("material params"),
-            contents: bytemuck::cast_slice(&params),
+            size: params_bytes.len() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
+        queue.write_buffer(&params_buf, 0, params_bytes);
         MaterialArrays {
             albedo_view: view(&albedo),
             surface_view: view(&surface),
@@ -4462,7 +4465,7 @@ impl Renderer {
             ..Default::default()
         });
         let studs_view = Self::studs_texture(device, queue, 1, 1, &[128, 128, 128, 255]);
-        let materials = MaterialArrays::new(device, 1, 1, caps.compact_mat_params());
+        let materials = MaterialArrays::new(device, queue, 1, 1, caps.compact_mat_params());
         let studs_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("studs"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -5436,7 +5439,7 @@ impl Renderer {
                 mip_level_count: levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
@@ -5964,7 +5967,7 @@ impl Renderer {
                 needed.div_ceil(8) * 8
             };
             let params = std::mem::take(&mut self.materials.params);
-            let mut grown = MaterialArrays::with_params(device, crate::matpack::LAYER_SIZE, cap, self.materials.max_param_layers, params);
+            let mut grown = MaterialArrays::with_params(device, queue, crate::matpack::LAYER_SIZE, cap, self.materials.max_param_layers, params);
             grown.layers = std::mem::take(&mut self.materials.layers);
             grown.cpu = std::mem::take(&mut self.materials.cpu);
             // The layers already there are copied on the GPU (their maps
@@ -8570,7 +8573,8 @@ impl Renderer {
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_bind_group(1, &self.textures[0], &[]);
                 pass.set_bind_group(2, &target.glass_bg, &[]);
-                if !gl_sky_first {
+                let clouds_active = self.clouds[cloud_slot].as_ref().is_some_and(|c| frame.clouds.is_some() && c.is_active());
+                if !gl_sky_first && !clouds_active {
                     pass.set_pipeline(&viewport.sky);
                     pass.draw(0..3, 0..1);
                 }
@@ -9703,7 +9707,7 @@ impl Renderer {
         self.sun_cache.slots = [None, None, None, None];
         self.lshadow = None;
         self.last_grass_shadow_cam = None;
-        self.materials = MaterialArrays::new(&self.device, 1, 1, self.caps.compact_mat_params());
+        self.materials = MaterialArrays::new(&self.device, &self.queue, 1, 1, self.caps.compact_mat_params());
         if self.static_buf.size() > (2 << 20) {
             self.static_cap = 1024;
             self.static_buf = Self::make_buf(

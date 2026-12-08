@@ -672,7 +672,7 @@ fn sun_shadow_map(world: vec3<f32>) -> f32 {
 /// (p − 0.2) × 1.25, the lesser of the two.
 fn evsm_visibility(m: vec4<f32>, z: f32) -> f32 {
     let ep = exp(EVSM_POS_EXP * z);
-    let en = -exp(-EVSM_NEG_EXP * z);
+    let en = -1.0 / ep;
     let mv = vec2<f32>(EVSM_POS_EXP, EVSM_NEG_EXP) * EVSM_SHADOW_BIAS * vec2<f32>(ep, en);
     let mv2 = mv * mv;
     let vp = max(m.y - m.x * m.x, mv2.x);
@@ -1043,7 +1043,7 @@ fn vs_light_shadow_cutout(v: PartIn) -> LShadowCutoutOut {
 fn fs_light_shadow(i: LShadowOut) -> @location(0) vec4<f32> {
     let z = 2.0 * clamp(i.lin, 0.0, 1.0) - 1.0;
     let ep = exp(EVSM_POS_EXP * z);
-    let en = -exp(-EVSM_NEG_EXP * z);
+    let en = -1.0 / ep;
     return vec4<f32>(ep, ep * ep, en, en * en);
 }
 
@@ -1054,7 +1054,7 @@ fn fs_light_shadow_cutout(i: LShadowCutoutOut) -> @location(0) vec4<f32> {
     }
     let z = 2.0 * clamp(i.lin, 0.0, 1.0) - 1.0;
     let ep = exp(EVSM_POS_EXP * z);
-    let en = -exp(-EVSM_NEG_EXP * z);
+    let en = -1.0 / ep;
     return vec4<f32>(ep, ep * ep, en, en * en);
 }
 
@@ -1322,8 +1322,7 @@ fn shade_opaque_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
     var base = in.color.rgb * vertex_tint;
     if (mode != 0u) {
         let sample = textureSampleGrad(tex, tex_sampler, in.uv, uv_dx, uv_dy);
-        let raw = select(1.055 * pow(max(sample.rgb, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
-            12.92 * sample.rgb, sample.rgb <= vec3<f32>(0.0031308));
+        let raw = sample.rgb;
         let squared = raw * raw;
         if (mode == 1u && in.tint.w > 0.5) {
             let under = sqrt(max(in.color.rgb, vec3<f32>(0.0))) * in.vtint.rgb;
@@ -1420,9 +1419,7 @@ fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
         var pulse = 0.0;
         if (mode != 0u) {
             let sample = textureSampleGrad(tex, tex_sampler, suv, uv_dx, uv_dy);
-            let raw = select(1.055 * pow(max(sample.rgb, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
-                12.92 * sample.rgb, sample.rgb <= vec3<f32>(0.0031308));
-            let red = raw.r;
+            let red = sample.r;
             pulse = select(0.0, (1.0 - clamp(13.0 * abs(red - phase), 0.0, 1.0)) * sample.a, red > 0.0);
         }
         let edge = max(rim, pulse);
@@ -1433,8 +1430,7 @@ fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
     }
     if (mode != 0u) {
         let sample = textureSampleGrad(tex, tex_sampler, suv, uv_dx, uv_dy);
-        let raw = select(1.055 * pow(max(sample.rgb, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
-            12.92 * sample.rgb, sample.rgb <= vec3<f32>(0.0031308));
+        let raw = sample.rgb;
         let squared = raw * raw;
         let surface = in.tint.w > 0.5;
         let sa_raw = raw * in.tint.rgb * sqrt(max(in.emissive_albedo, 0.0));
@@ -1577,7 +1573,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         let edge_px = 0.5 / vec2<f32>(textureDimensions(tex));
         let suv = select(in.uv, clamp(in.uv, edge_px, vec2<f32>(1.0) - edge_px), decal_clamp);
         let t_s = textureSample(tex, tex_sampler, suv);
-        t_raw = select(1.055 * pow(max(t_s.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), 12.92 * t_s.rgb, t_s.rgb <= vec3<f32>(0.0031308));
+        t_raw = t_s.rgb;
         t = vec4<f32>(t_raw * t_raw, t_s.a);
         emask = textureSample(emissive_tex, tex_sampler, in.uv).r;
     }
@@ -1827,9 +1823,12 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         if (under_water() && (!below || up.y < WATER_INSIDE_MIN_UP)) {
             discard;
         }
-        let vd = normalize(in.world - g.cam_pos.xyz);
-        let shadow = sun_shadow(in.world, up);
-        let lit = base * (g.ambient.rgb + g.outdoor.rgb * light_grid(in.world, up) * sky_gain()
+        let to_w = in.world - g.cam_pos.xyz;
+        let dist_w = length(to_w);
+        let vd = to_w / max(dist_w, 1e-6);
+        let grid_w = light_grid_channels(in.world, up);
+        let shadow = sun_visibility_with_voxel(in.world, grid_w.y, dist_w);
+        let lit = base * (g.ambient.rgb + g.outdoor.rgb * grid_w.x * sky_gain()
             + g.sun_color.rgb * g.sun_dir.w * shadow * WATER_SUN);
         let fres = clamp((clamp(0.78 - 2.5 * abs(dot(n, vd)), 0.0, 1.0) + 0.3) * in.emissive.x, 0.0, 1.0);
         if (below) {
@@ -1859,11 +1858,12 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         let l = normalize(g.sun_dir.xyz);
         let ndl = max(dot(n, l), 0.0);
         let geom_n = geom_n_raw;
+        let grid_m = light_grid_channels(in.world, geom_n);
+        let sv = grid_m.x;
         var shadow = 1.0;
         if (ndl > 0.0) {
-            shadow = sun_shadow(in.world, geom_n);
+            shadow = sun_visibility_with_voxel(in.world, grid_m.y, length(g.cam_pos.xyz - in.world));
         }
-        let sv = light_grid(in.world, geom_n);
         c = base * (g.ambient.rgb + g.outdoor.rgb * sv * sky_gain()
             + g.sun_color.rgb * g.sun_dir.w * ndl * shadow * sun_cover());
         if (spec_pred(4u, g.perf.w > 0.5)) {
@@ -1873,22 +1873,20 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         let l = normalize(g.sun_dir.xyz);
         let ndl = max(dot(n, l), 0.0);
         let geom_n = geom_n_raw;
+        let to_cam = g.cam_pos.xyz - in.world;
+        let cam_dist2 = max(dot(to_cam, to_cam), 1e-12);
+        let inv_cam_dist = inverseSqrt(cam_dist2);
+        let cam_dist = cam_dist2 * inv_cam_dist;
+        let v = to_cam * inv_cam_dist;
+        let grid_h = light_grid_channels(in.world, geom_n);
+        let sv = grid_h.x;
         var shadow = 1.0;
         if (ndl > 0.0) {
-            shadow = sun_shadow(in.world, geom_n);
+            shadow = sun_visibility_with_voxel(in.world, grid_h.y, cam_dist);
         }
-        // Studio's skylight scales OutdoorAmbient and the sky's diffuse
-        // light (SkyAmbient, AmbientCube[0..5] in the FS): the light grid,
-        // parts and terrain alike.
-        let sv = light_grid(in.world, geom_n);
         let is_glass = SPEC_SPECIAL_KINDS && kind > 2.5 && kind < 3.5;
-        // Studio's HQ part FS (DefaultUnifiedFlatOpaqueFS / TiledFS /
-        // PlasticReflectionFS variant 3, Studio measurements "Environment light
-        // and AO"). s = EnvironmentSpecularScale, fading out with distance;
-        // ShadowMap / Future only (env_spec.z).
-        let v = normalize(g.cam_pos.xyz - in.world);
         let nv = max(dot(n, v), 1e-4);
-        let fade = clamp(1.0 - length(g.cam_pos.xyz - in.world) * ENV_SPEC_FADE, 0.0, 1.0);
+        let fade = clamp(1.0 - cam_dist * ENV_SPEC_FADE, 0.0, 1.0);
         let sS = select(0.0, g.sky_grad[1].w * fade, spec_pred(32u, g.env_spec.z > 0.5));
         // DefaultUnifiedFlatOpaqueVS decodes the flat material's gloss
         // byte to perceptual roughness. SmoothPlastic's highlight matches
@@ -1902,8 +1900,11 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         let reflective = refl > 0.0 && !is_glass;
         let metal = select(mat_metal * sS, 0.0, reflective || is_glass);
         let f0 = mix(vec3<f32>(0.04), base, metal);
-        let ab = brdf_ab(rough, nv);
-        let fe = (f0 * ab.x + vec3<f32>(ab.y)) / max(ab.x + ab.y, 1e-4);
+        var fe = vec3<f32>(0.0);
+        if (sS > 0.0) {
+            let ab = brdf_ab(rough, nv);
+            fe = (f0 * ab.x + vec3<f32>(ab.y)) / max(ab.x + ab.y, 1e-4);
+        }
         let kd = 1.0 - metal;
         // The sun: GGX (a = roughness⁴), Schlick Fresnel at L·H.
         var sun_spec = vec3<f32>(0.0);
@@ -1969,7 +1970,10 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         }
         c = light * albedo;
         if (!is_glass) {
-            c += env_reflect(reflect(-v, n), rough, sv, reflective) * fe * sS + sun_spec;
+            if (sS > 0.0) {
+                c += env_reflect(reflect(-v, n), rough, sv, reflective) * fe * sS;
+            }
+            c += sun_spec;
         } else {
             // GlassFS.3: premultiplied base plus tinted outdoor reflection
             // at grazing angles. Environment BRDF and sun are additive;
@@ -3728,6 +3732,13 @@ fn fs_ssao(in: PostOut) -> @location(0) vec4<f32> {
     return vec4<f32>(1.0 - min(occlusion * (0.305 / f32(SSAO_STEPS)), 1.0), d, 0.0, 1.0);
 }
 
+const SSAO_BLUR_W: array<f32, 4> = array<f32, 4>(
+    1.0,
+    exp(-1.0 * SSAO_BLUR_K),
+    exp(-4.0 * SSAO_BLUR_K),
+    exp(-9.0 * SSAO_BLUR_K),
+);
+
 fn ssao_blur(uv: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(ssao_in));
     let c = ssao_load(uv);
@@ -3737,7 +3748,7 @@ fn ssao_blur(uv: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
     for (var i = -SSAO_BLUR_RADIUS; i <= SSAO_BLUR_RADIUS; i++) {
         let fi = f32(i);
         let s = ssao_load(uv + dir * texel * fi);
-        let w = exp(-fi * fi * SSAO_BLUR_K) * select(0.0, 1.0, abs(s.y - c.y) < th);
+        let w = SSAO_BLUR_W[min(abs(i), 3)] * select(0.0, 1.0, abs(s.y - c.y) < th);
         acc += s.x * w;
         ws += w;
     }
