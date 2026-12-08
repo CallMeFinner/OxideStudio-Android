@@ -23,7 +23,7 @@ impl PlayWorker {
         let (jobs, queue) = mpsc::channel::<Job>();
         let thread = thread::Builder::new()
             .name("rustudio-gameplay".into())
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(if cfg!(target_os = "android") { 4 * 1024 * 1024 } else { 8 * 1024 * 1024 })
             .spawn(move || {
             rustudio_engine::debugger::set_worker_thread(true);
             rustudio_engine::debugger::reset_for_play();

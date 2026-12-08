@@ -2332,15 +2332,23 @@ impl Game {
             let d = (self.cam.pos - self.cam.pos.clamp(lo, lo + Vec3::splat(chunk))).length();
             d <= r
         };
-        let far: Vec<[i32; 3]> = self
-            .terrain_grass_built
-            .iter()
-            .filter(|k| !near(k, mech::GRASS_EVICTION_RADIUS * radius_scale))
-            .copied()
-            .collect();
-        for k in far {
-            self.terrain_grass_built.remove(&k);
-            renderer.set_terrain_grass(&device, k, &[]);
+        if !self.terrain_grass_built.is_empty() {
+            let far: Vec<[i32; 3]> = self
+                .terrain_grass_built
+                .iter()
+                .filter(|k| !near(k, mech::GRASS_EVICTION_RADIUS * radius_scale))
+                .copied()
+                .collect();
+            for k in far {
+                self.terrain_grass_built.remove(&k);
+                renderer.set_terrain_grass(&device, k, &[]);
+            }
+        }
+        if rustudio_core::rustudio_settings::weak_gpu() {
+            static GRASS_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if GRASS_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 4 != 0 {
+                return;
+            }
         }
         let dist2 = |k: &[i32; 3]| {
             let lo = Vec3::new(k[0] as f32, k[1] as f32, k[2] as f32) * chunk;
@@ -2382,7 +2390,7 @@ impl Game {
             return;
         };
         let (device, queue) = (rs.device.clone(), rs.queue.clone());
-        let mut params = vec![[0.0f32; 4]; rustudio_render::render::TERRAIN_PALETTE * 4];
+        let mut params = [[0.0f32; 4]; rustudio_render::render::TERRAIN_PALETTE * 4];
         let mut waiting = false;
         for m in 0..23u8 {
             let Some(t) = rustudio_core::terrain_mat::material(m, use2022) else {
@@ -2543,38 +2551,60 @@ impl Game {
             None => rect,
         };
         let is_powervr = self.renderer.as_ref().is_some_and(|r| r.caps().is_powervr());
+        let is_weak_gpu = is_powervr
+            || self.renderer.as_ref().is_some_and(|r| r.caps().weak_reason().is_some());
+        let is_flagship_android = cfg!(target_os = "android")
+            && !is_weak_gpu
+            && self.renderer.as_ref().is_some_and(|r| {
+                let n = r.caps().name.to_ascii_lowercase().replace("(tm) ", "").replace("(tm)", "");
+                n.contains("adreno 7")
+                    || n.contains("adreno 8")
+                    || n.contains("immortalis")
+                    || n.contains("mali-g715")
+                    || n.contains("mali-g720")
+                    || n.contains("xclipse 9")
+            });
         let mut scale = rustudio_core::rustudio_settings::render_resolution_scale();
-        // On Android fullscreen Playtest (e.g. 2388x1080 = 2.58 Mpx on FHD+ phones),
-        // cap default 3D render target to ~1.25 Mpx (~720p-class, matching Roblox Mobile)
-        // while keeping 2D UI/HUD crisp at native FHD+.
-        if is_powervr && scale >= 0.999 {
-            // On PowerVR (both Edit and Play), cap 3D render target to ~600k px (~540p-class)
-            // while keeping 2D egui UI at full native resolution and avoiding Play reallocation stalls.
+        if (is_powervr || cfg!(target_os = "android")) && scale >= 0.999 {
             let px = (size[0] as f32) * (size[1] as f32);
-            const POWERVR_MAX_PX: f32 = 600_000.0;
-            if px > POWERVR_MAX_PX {
-                scale = (POWERVR_MAX_PX / px).sqrt().clamp(0.35, 1.0);
+            let max_px = if is_weak_gpu {
+                600_000.0
+            } else if is_flagship_android {
+                1_800_000.0
+            } else {
+                1_250_000.0
+            };
+            let min_scale = if is_weak_gpu { 0.35 } else { 0.50 };
+            if px > max_px {
+                scale = (max_px / px).sqrt().clamp(min_scale, 1.0);
             }
-        } else if cfg!(target_os = "android") && self.is_playing() && scale >= 0.999 {
-            let px = (size[0] as f32) * (size[1] as f32);
-            const MOBILE_PLAY_MAX_PX: f32 = 1_250_000.0;
-            if px > MOBILE_PLAY_MAX_PX {
-                scale = (MOBILE_PLAY_MAX_PX / px).sqrt().clamp(0.55, 1.0);
+            if playing {
+                if let Some(q) = quality {
+                    let q_scale = match q.level() {
+                        1..=3 => 0.78,
+                        4..=7 => 0.86,
+                        8..=11 => 0.93,
+                        _ => 1.0,
+                    };
+                    scale = (scale * q_scale).clamp(min_scale, 1.0);
+                }
             }
         }
         let desired_size = size.map(|n| (n as f32 * scale).round().max(1.0) as u32);
         let sep_dragged = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
-        size = if sep_dragged && self.last_render_target[0] > 0 && self.last_render_target[1] > 0 {
+        let rect_unchanged = self.last_viewport_size[0] > 1.0
+            && self.last_viewport_size[1] > 1.0
+            && (rect.width() - self.last_viewport_size[0]).abs() <= 1.0
+            && (rect.height() - self.last_viewport_size[1]).abs() <= 1.0;
+        let reuse_drag_tex = sep_dragged && !self.is_playing() && rect_unchanged;
+        size = if reuse_drag_tex && self.last_render_target[0] > 0 && self.last_render_target[1] > 0 {
             self.last_render_target
         } else {
             desired_size
         };
         self.last_render_scale = scale;
         self.last_render_target = size;
-        // Reuse the frozen 3D render target during active dock/window drags in Edit mode
-        // (zero 3D PBR re-render, zero Vulkan reallocation) and paint it at 1:1 aspect-preserving
-        // scale below so resizing is instantaneous AND never stretches.
-        let cached_drag_tex = if sep_dragged && !self.is_playing() {
+        let cached_drag_tex = if reuse_drag_tex {
             self.renderer.as_ref().and_then(|r| r.texture_id)
         } else {
             None
@@ -2668,38 +2698,12 @@ impl Game {
         rustudio_engine::gui::share().scene = tex.map(|id| (id, rect));
         match tex {
             Some(id) => {
-                if self.used_cached_drag_tex
-                    && self.last_viewport_size[0] > 1.0
-                    && self.last_viewport_size[1] > 1.0
-                    && ((rect.width() - self.last_viewport_size[0]).abs() > 1.0
-                        || (rect.height() - self.last_viewport_size[1]).abs() > 1.0)
-                {
-                    let cw = self.last_viewport_size[0];
-                    let ch = self.last_viewport_size[1];
-                    let cached_rect = Rect::from_center_size(rect.center(), egui::vec2(cw, ch));
-                    let vis = cached_rect.intersect(rect);
-                    painter.rect_filled(rect, 0.0, theme::BG);
-                    if vis.is_positive() {
-                        let uv = Rect::from_min_max(
-                            Pos2::new(
-                                ((vis.min.x - cached_rect.min.x) / cw).clamp(0.0, 1.0),
-                                ((vis.min.y - cached_rect.min.y) / ch).clamp(0.0, 1.0),
-                            ),
-                            Pos2::new(
-                                ((vis.max.x - cached_rect.min.x) / cw).clamp(0.0, 1.0),
-                                ((vis.max.y - cached_rect.min.y) / ch).clamp(0.0, 1.0),
-                            ),
-                        );
-                        painter.image(id, vis, uv, Color32::WHITE);
-                    }
-                } else {
-                    painter.image(
-                        id,
-                        rect,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
+                painter.image(
+                    id,
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
                 self.viewport_drawn = true;
             }
             None => {
