@@ -721,8 +721,8 @@ fn tokenize(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
                 matches!(&rest[..next_end], "local" | "const" | "function" | "type")
             };
             let is_type_pos = !after_dot && LUAU_TYPE_NAMES.contains(&word) && {
-                let before = src[..start].trim_end_matches([' ', '	']);
-                let after = src[i..].trim_start_matches([' ', '	']);
+                let before = src[..start].trim_end_matches([' ', '\t']);
+                let after = src[i..].trim_start_matches([' ', '\t']);
                 let preceded_by_type_op = before.ends_with(':')
                     || before.ends_with("->")
                     || before.ends_with('|')

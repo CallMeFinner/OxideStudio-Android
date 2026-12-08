@@ -1448,7 +1448,7 @@ impl Editor {
     }
 
     fn joystick_touch_blocked(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         rect: Rect,
         tid: egui::TouchId,

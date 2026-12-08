@@ -91,7 +91,7 @@ impl CompiledClip {
                     if pose.weight > 0.0 {
                         keys.push((
                             kf.time,
-                            sanitize_xform(pose.cframe),
+                            sanitize_xform(pose.xform),
                             pose.easing_style,
                             pose.easing_dir,
                         ));
