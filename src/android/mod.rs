@@ -267,6 +267,7 @@ pub fn run(app: AndroidApp) {
         wgpu_options,
         // eframe's own window state file would go through `directories`,
         // which has no Android folders.
+        dithering: false,
         persistence_path: Some(files_dir().join("eframe.ron")),
         android_app: Some(app),
         ..Default::default()

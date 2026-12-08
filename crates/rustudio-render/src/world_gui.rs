@@ -2172,7 +2172,7 @@ impl WorldGuiPass {
     /// squared back. False when there were none (the view needn't be
     /// finished again).
     #[allow(clippy::too_many_arguments)]
-    pub fn effects(
+    pub fn effects_cmd(
         &mut self,
         rs: &egui_wgpu::RenderState,
         hdr: &wgpu::TextureView,
@@ -2184,19 +2184,19 @@ impl WorldGuiPass {
         fog: [f32; 4],
         fog_rgb: [f32; 3],
         exposure: f32,
-    ) -> bool {
+    ) -> Option<wgpu::CommandBuffer> {
         if batches.is_empty() && fx.is_none_or(|f| f.draws.is_empty()) {
-            return false;
+            return None;
         }
         let mut enc = rs.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("world gui effects") });
         let up = {
             let _b = rustudio_core::bench::scope("fx_upload");
             self.upload(rs, &mut enc, depth, batches, fx, tone_curve, fog, fog_rgb, exposure)
         };
-        let Some(up) = up else { return false };
+        let up = up?;
         let _b = rustudio_core::bench::scope("fx_encode");
         let device = &rs.device;
-        if size[0] == 0 || size[1] == 0 { return false; }
+        if size[0] == 0 || size[1] == 0 { return None; }
         if self.fx_tex.as_ref().is_none_or(|(s, _)| *s != size) {
             let view = device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -2213,7 +2213,7 @@ impl WorldGuiPass {
             self.fx_tex = Some((size, view));
             self.fx_bgs = None;
         }
-        let Some(&(fx_size, ref buf)) = self.fx_tex.as_ref() else { return false };
+        let &(fx_size, ref buf) = self.fx_tex.as_ref()?;
         let need_bgs = self
             .fx_bgs
             .as_ref()
@@ -2232,8 +2232,8 @@ impl WorldGuiPass {
             let bgs = (size, fx_size, hdr.clone(), source(hdr), source(buf));
             self.fx_bgs = Some(bgs);
         }
-        let Some((_, buf)) = self.fx_tex.as_ref() else { return false };
-        let Some((_, _, _, from_hdr, from_buf)) = self.fx_bgs.as_ref() else { return false };
+        let (_, buf) = self.fx_tex.as_ref()?;
+        let (_, _, _, from_hdr, from_buf) = self.fx_bgs.as_ref()?;
         let mut step = |label: &str, view: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>, f: &mut dyn FnMut(&mut wgpu::RenderPass<'_>)| {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
@@ -2267,6 +2267,26 @@ impl WorldGuiPass {
         let commands = {
             let _b = rustudio_core::bench::scope("fx_finish");
             enc.finish()
+        };
+        Some(commands)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn effects(
+        &mut self,
+        rs: &egui_wgpu::RenderState,
+        hdr: &wgpu::TextureView,
+        size: [u32; 2],
+        depth: &wgpu::TextureView,
+        batches: &[GuiBatch],
+        fx: Option<&FxFrame>,
+        tone_curve: Option<[f32; 5]>,
+        fog: [f32; 4],
+        fog_rgb: [f32; 3],
+        exposure: f32,
+    ) -> bool {
+        let Some(commands) = self.effects_cmd(rs, hdr, size, depth, batches, fx, tone_curve, fog, fog_rgb, exposure) else {
+            return false;
         };
         let _b = rustudio_core::bench::scope("fx_submit");
         crate::gpu_timing::submit(&rs.device, &rs.queue, "gpu: world gui effects", [commands]);

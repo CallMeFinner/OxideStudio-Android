@@ -1365,8 +1365,17 @@ impl PostFx {
         ))
     }
 
-    /// Encodes all active post-processing passes into `encoder` and writes the
-    /// final tone-mapped, color-corrected display image into `display_view`.
+    pub fn needs_depth(&self, params: &PostFxParams) -> bool {
+        let bypass = params.raw_debug || params.terrain_capture_id;
+        let allow_expensive_fx = !self.is_powervr || self.powervr_full_postfx;
+        if bypass || !allow_expensive_fx || params.is_ortho || params.post_fx_tier < 3 {
+            return false;
+        }
+        let need_dof = params.dof[2] > 0.0 || params.dof[3] > 0.0;
+        let sr_on = params.sun_rays_enabled && params.sun_rays_intensity > 0.0;
+        need_dof || sr_on
+    }
+
     pub fn encode(
         &mut self,
         device: &wgpu::Device,

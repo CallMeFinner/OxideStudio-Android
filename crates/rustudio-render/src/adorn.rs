@@ -443,7 +443,7 @@ impl AdornPass {
         }
     }
 
-    pub fn draw(
+    pub fn draw_cmd(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -451,9 +451,9 @@ impl AdornPass {
         display_view: &wgpu::TextureView,
         view_proj: Mat4,
         list: &[AdornDraw],
-    ) {
+    ) -> Option<wgpu::CommandBuffer> {
         if list.is_empty() {
-            return;
+            return None;
         }
         if list.len() > self.inst_cap {
             self.inst_cap = list.len().next_power_of_two();
@@ -537,7 +537,21 @@ impl AdornPass {
                 }
             }
         }
-        queue.submit(Some(enc.finish()));
+        Some(enc.finish())
+    }
+
+    pub fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        depth_view: &wgpu::TextureView,
+        display_view: &wgpu::TextureView,
+        view_proj: Mat4,
+        list: &[AdornDraw],
+    ) {
+        if let Some(cmd) = self.draw_cmd(device, queue, depth_view, display_view, view_proj, list) {
+            queue.submit(Some(cmd));
+        }
     }
 }
 

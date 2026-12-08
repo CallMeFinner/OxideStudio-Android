@@ -5446,6 +5446,10 @@ impl RustudioApp {
 }
 
 impl eframe::App for RustudioApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::current().canvas.to_normalized_gamma_f32()
+    }
+
     fn on_exit(&mut self) {
         crate::crash::begin_shutdown();
         rustudio_core::crash::begin_shutdown();
@@ -6943,7 +6947,7 @@ impl RustudioApp {
         rustudio_engine::touch_input::set_modal_open(dock_modal_open);
         let mut dock_rect = egui::Rect::NOTHING;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::current().canvas))
+            .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 dock_rect = ui.max_rect();
                 self.ed.ui.floating_tabs.clear();
@@ -7676,7 +7680,7 @@ impl RustudioApp {
 
         let mut dock_rect = egui::Rect::NOTHING;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::current().canvas))
+            .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let _p = rustudio_core::bench::scope("viewport");
                 dock_rect = ui.max_rect();

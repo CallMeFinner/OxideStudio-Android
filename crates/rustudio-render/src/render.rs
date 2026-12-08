@@ -3999,6 +3999,10 @@ pub struct Renderer {
     postfx: crate::postfx::PostFx,
     last_postfx: crate::postfx::PostFxParams,
     pub defer_postfx: bool,
+    pub need_depth_after_render: bool,
+    pub batch_frame_submit: bool,
+    pending_cmds: Vec<wgpu::CommandBuffer>,
+    pending_cloud_slot: Option<usize>,
     shadow: Option<wgpu::RenderPipeline>,
     shadow_cutout: Option<wgpu::RenderPipeline>,
     /// Each sun cascade's static casters, kept between redraws (SunCache).
@@ -5022,6 +5026,10 @@ impl Renderer {
             postfx: crate::postfx::PostFx::new(device, queue, scene_hdr_format(&caps), scene_hdr_alpha_format(&caps), DISPLAY_FORMAT, caps.r16_float_rt),
             last_postfx: crate::postfx::PostFxParams::default(),
             defer_postfx: false,
+            need_depth_after_render: true,
+            batch_frame_submit: false,
+            pending_cmds: Vec::new(),
+            pending_cloud_slot: None,
             world_gui: [None, None, None],
             highlight: [None, None, None],
             adorn: [None, None, None],
@@ -6630,7 +6638,16 @@ impl Renderer {
         // (effects light themselves from the frame's local lights)
         pass.lights = self.lights_buf.clone();
         pass.n_lights = self.gui_n_lights;
-        let drew = pass.effects(rs, &t.hdr_view, t.size, &t.depth, batches, fx, tone_curve, self.gui_fog.0, self.gui_fog.1, self.gui_exposure);
+        let drew = if self.batch_frame_submit {
+            if let Some(cmd) = pass.effects_cmd(rs, &t.hdr_view, t.size, &t.depth, batches, fx, tone_curve, self.gui_fog.0, self.gui_fog.1, self.gui_exposure) {
+                self.pending_cmds.push(cmd);
+                true
+            } else {
+                false
+            }
+        } else {
+            pass.effects(rs, &t.hdr_view, t.size, &t.depth, batches, fx, tone_curve, self.gui_fog.0, self.gui_fog.1, self.gui_exposure)
+        };
         if drew || deferred {
             self.finish_again(rs);
         }
@@ -6667,11 +6684,15 @@ impl Renderer {
                 work.push((h, meshes));
             }
         }
-        pass.draw(&rs.device, &rs.queue, t.size, t.samples, &t.depth, &t.display_view, self.last_view_proj, &work);
+        if self.batch_frame_submit {
+            if let Some(cmd) = pass.draw_cmd(&rs.device, &rs.queue, t.size, t.samples, &t.depth, &t.display_view, self.last_view_proj, &work) {
+                self.pending_cmds.push(cmd);
+            }
+        } else {
+            pass.draw(&rs.device, &rs.queue, t.size, t.samples, &t.depth, &t.display_view, self.last_view_proj, &work);
+        }
     }
 
-    /// 3D viewport adornments (collaborator camera gizmos, adorn.rs) drawn
-    /// onto the finished image, depth-tested against the scene's depth buffer.
     pub fn draw_adorn(&mut self, rs: &egui_wgpu::RenderState, list: &[crate::adorn::AdornDraw]) {
         if list.is_empty() {
             return;
@@ -6679,10 +6700,15 @@ impl Renderer {
         let Some(t) = self.target.as_ref() else { return };
         let pass = self.adorn[sample_slot(t.samples)]
             .get_or_insert_with(|| crate::adorn::AdornPass::new(&rs.device, &rs.queue, DISPLAY_FORMAT, t.samples));
-        pass.draw(&rs.device, &rs.queue, &t.depth, &t.display_view, self.last_view_proj, list);
+        if self.batch_frame_submit {
+            if let Some(cmd) = pass.draw_cmd(&rs.device, &rs.queue, &t.depth, &t.display_view, self.last_view_proj, list) {
+                self.pending_cmds.push(cmd);
+            }
+        } else {
+            pass.draw(&rs.device, &rs.queue, &t.depth, &t.display_view, self.last_view_proj, list);
+        }
     }
 
-    /// Re-run post-processing after world GUIs and effects are drawn into HDR.
     fn finish_again(&mut self, rs: &egui_wgpu::RenderState) {
         let _b = rustudio_core::bench::scope("fx_post_again");
         let Some(target) = self.target.as_ref() else { return };
@@ -6695,7 +6721,26 @@ impl Renderer {
             &self.last_postfx,
             false,
         );
-        rs.queue.submit([encoder.finish()]);
+        let cmd = encoder.finish();
+        if self.batch_frame_submit {
+            self.pending_cmds.push(cmd);
+        } else {
+            rs.queue.submit([cmd]);
+        }
+    }
+
+    pub fn flush_frame_submits(&mut self, rs: &egui_wgpu::RenderState) {
+        self.batch_frame_submit = false;
+        let cmds = std::mem::take(&mut self.pending_cmds);
+        if !cmds.is_empty() {
+            let _s = rustudio_core::bench::scope("r_submit_batch");
+            rs.queue.submit(cmds);
+        }
+        if let Some(slot) = self.pending_cloud_slot.take() {
+            if let Some(c) = self.clouds[slot].as_mut() {
+                c.after_submit();
+            }
+        }
     }
 
     /// The last frame's fog (`Globals::fog`) and its linear colour, as
@@ -8286,6 +8331,15 @@ impl Renderer {
                 }
             }
         };
+        let ssao_on = !self.caps.is_powervr()
+            && frame.globals.ssao[3] >= 0.5
+            && frame.quality.map_or_else(
+                || rustudio_core::rustudio_settings::performance_value("ssao") != "off",
+                |profile| profile.ssao(),
+            );
+        let keep_depth_after_last = ssao_on
+            || self.need_depth_after_render
+            || self.postfx.needs_depth(&self.last_postfx);
         let scene_pass = |encoder: &mut wgpu::CommandEncoder, label: &str, first: bool, last: bool, resolve: bool| {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
@@ -8302,8 +8356,7 @@ impl Renderer {
                     view: &target.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: if first { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load },
-                        // Kept: the world GUI pass tests against it (round 23).
-                        store: wgpu::StoreOp::Store,
+                        store: if last && !keep_depth_after_last { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                     }),
                     stencil_ops: None,
                 }),
@@ -8744,12 +8797,7 @@ impl Renderer {
         // SSAO, then its multiply into the scene.
         // Performance > Ambient occlusion Off skips both (a full-resolution
         // pass on a weak chip).
-        if !self.caps.is_powervr()
-            && frame.globals.ssao[3] >= 0.5
-            && frame.quality.map_or_else(
-                || rustudio_core::rustudio_settings::performance_value("ssao") != "off",
-                |profile| profile.ssao(),
-            ) {
+        if ssao_on {
             // On Android SSAO_FAST_APPLY uses direct multiplicative blending without
             // sampling scene_copy, eliminating a full-screen HDR copy every frame.
             if !cfg!(target_os = "android") {
@@ -8804,11 +8852,16 @@ impl Renderer {
         let r_scope = rustudio_core::bench::scope("r_finish");
         let commands = encoder.finish();
         drop(r_scope);
-        let r_scope = rustudio_core::bench::scope("r_submit");
-        queue.submit([commands]);
-        drop(r_scope);
-        if let Some(c) = self.clouds[cloud_slot].as_mut() {
-            c.after_submit();
+        if self.batch_frame_submit {
+            self.pending_cmds.push(commands);
+            self.pending_cloud_slot = Some(cloud_slot);
+        } else {
+            let r_scope = rustudio_core::bench::scope("r_submit");
+            queue.submit([commands]);
+            drop(r_scope);
+            if let Some(c) = self.clouds[cloud_slot].as_mut() {
+                c.after_submit();
+            }
         }
         self.stats = stats;
         self.scratch = scratch;

@@ -2614,9 +2614,19 @@ impl Game {
             let no_world_gui_or_fx = !has_extra_world_batches
                 && self.gui.world_batches.is_empty()
                 && self.effects.drawn().is_none_or(|f| f.draws.is_empty());
+            let has_highlights = !self.extra_highlights.is_empty()
+                || {
+                    let index = self
+                        .highlight_index
+                        .get_or_insert_with(|| rustudio_core::doc::ClassIndex::new(rustudio_core::doc::Reader::Highlights));
+                    index.update(&mut self.doc, |c| c == "Highlight");
+                    !index.list().is_empty()
+                };
             match (self.renderer.as_mut(), self.render_state.as_ref()) {
             (Some(r), Some(rs)) => {
                 r.defer_postfx = !no_world_gui_or_fx;
+                r.need_depth_after_render = !no_world_gui_or_fx || !self.extra_adorn.is_empty() || has_highlights;
+                r.batch_frame_submit = true;
                 r.render(
                 rs,
                 size,
@@ -2983,8 +2993,8 @@ impl Game {
             }
             // 3D viewport adornments (Team Create collaborator camera gizmos, adorn.rs).
             r.draw_adorn(rs, &self.extra_adorn);
-            // Highlights last, over the finished image (highlight.rs).
             r.draw_highlights(rs, &hl);
+            r.flush_frame_submits(rs);
         }
         if let Some(s) = self
             .play
