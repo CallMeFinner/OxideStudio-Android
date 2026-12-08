@@ -5992,44 +5992,35 @@ impl Editor {
 
                 ui.horizontal_wrapped(|ui| {
                     if let (Some(rr), Some(cr)) = (rig_r, clip_r) {
-                        if ui.add_sized([38.0, 36.0], egui::Button::new("|<")).on_hover_text("Previous keyframe").clicked() {
+                        let btn_sz = Vec2::new(36.0, 36.0);
+                        if theme_ui::mat_icon_pill(ui, "player-track-prev-filled", "Previous keyframe", false, pal.anim_accent, true, btn_sz).clicked() {
                             self.jump_prev_keyframe(rr, cr, &kfs);
                         }
-                        let play_lbl = if self.ui.anim.playing { "Pause" } else { "Play" };
-                        let play_btn = egui::Button::new(play_lbl)
-                            .fill(if self.ui.anim.playing { pal.anim_accent } else { pal.panel });
-                        if ui.add_sized([58.0, 36.0], play_btn).clicked() {
+                        let play_icon = if self.ui.anim.playing { "player-pause-filled" } else { "player-play-filled" };
+                        let play_tip = if self.ui.anim.playing { "Pause" } else { "Play" };
+                        if theme_ui::mat_icon_pill(ui, play_icon, play_tip, self.ui.anim.playing, pal.anim_accent, true, btn_sz).clicked() {
                             self.ui.anim.playing = !self.ui.anim.playing;
                             self.ui.anim.last_tick = if self.ui.anim.playing { Some(Instant::now()) } else { None };
                         }
-                        if ui.add_sized([48.0, 36.0], egui::Button::new("Stop")).clicked() {
+                        if theme_ui::mat_icon_pill(ui, "player-stop-filled", "Stop", false, pal.anim_accent, true, btn_sz).clicked() {
                             self.stop_anim_preview();
                             self.ui.anim.time = 0.0;
                             self.apply_live_pose(rr, cr);
                         }
-                        if ui.add_sized([38.0, 36.0], egui::Button::new(">|")).on_hover_text("Next keyframe").clicked() {
+                        if theme_ui::mat_icon_pill(ui, "player-track-next-filled", "Next keyframe", false, pal.anim_accent, true, btn_sz).clicked() {
                             self.jump_next_keyframe(rr, cr, &kfs);
                         }
 
                         let can_u = self.can_anim_undo();
                         let can_r = self.can_anim_redo();
-                        if ui
-                            .add_enabled(can_u, egui::Button::new("Undo").min_size(Vec2::new(54.0, 36.0)))
-                            .on_hover_text("Undo animation edit (Ctrl+Z)")
-                            .clicked()
-                        {
+                        if theme_ui::mat_icon_pill(ui, "arrow-back-up", "Undo animation edit (Ctrl+Z)", false, pal.anim_accent, can_u, btn_sz).clicked() {
                             self.anim_undo();
                         }
-                        if ui
-                            .add_enabled(can_r, egui::Button::new("Redo").min_size(Vec2::new(54.0, 36.0)))
-                            .on_hover_text("Redo animation edit (Ctrl+Y / Ctrl+Shift+Z)")
-                            .clicked()
-                        {
+                        if theme_ui::mat_icon_pill(ui, "arrow-forward-up", "Redo animation edit (Ctrl+Y / Ctrl+Shift+Z)", false, pal.anim_accent, can_r, btn_sz).clicked() {
                             self.anim_redo();
                         }
 
-                        let add_btn = egui::Button::new("+ Keyframe").fill(pal.anim_accent);
-                        if ui.add_sized([92.0, 36.0], add_btn).clicked() {
+                        if theme_ui::mat_icon_pill(ui, "keyframe", "Add keyframe", true, pal.anim_accent, true, btn_sz).clicked() {
                             self.push_anim_undo(cr);
                             let t = snap_time_to_fps(self.ui.anim.time, self.ui.anim.fps, self.ui.anim.snap_frames);
                             let _ = self.ensure_keyframe_at(cr, t);
@@ -6044,7 +6035,7 @@ impl Editor {
                             self.apply_live_pose(rr, cr);
                         }
 
-                        if ui.add_sized([68.0, 36.0], egui::Button::new("- Key")).on_hover_text("Delete keyframe at playhead").clicked() {
+                        if theme_ui::mat_icon_pill(ui, "trash", "Delete keyframe at playhead", false, pal.danger, true, btn_sz).clicked() {
                             let t = self.ui.anim.selected_kf_time.unwrap_or(self.ui.anim.time);
                             if let Some(kf) = kfs.iter().find(|k| (k.time - t).abs() < 0.015) {
                                 self.push_anim_undo(cr);
@@ -6054,14 +6045,14 @@ impl Editor {
                             }
                         }
 
-                        if ui.add_sized([54.0, 36.0], egui::Button::new("Copy")).clicked() {
+                        if theme_ui::mat_icon_pill(ui, "copy", "Copy keyframe", false, pal.anim_accent, true, btn_sz).clicked() {
                             self.copy_current_keyframe(&kfs);
                         }
-                        if ui.add_sized([58.0, 36.0], egui::Button::new("Paste")).clicked() {
+                        if theme_ui::mat_icon_pill(ui, "clipboard", "Paste keyframe", false, pal.anim_accent, true, btn_sz).clicked() {
                             let t = self.ui.anim.time;
                             self.paste_keyframe_at_time(rr, cr, t);
                         }
-                        if ui.add_sized([74.0, 36.0], egui::Button::new("Reset Pose")).clicked() {
+                        if theme_ui::mat_icon_pill(ui, "restore", "Reset Pose", false, pal.anim_accent, true, btn_sz).clicked() {
                             self.reset_all_joints_at_playhead(rr, cr);
                         }
                     } else {

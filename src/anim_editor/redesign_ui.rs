@@ -116,7 +116,7 @@ impl Editor {
 
         if !self.ui.anim.fullscreen_expanded {
             let pill_h = 40.0;
-            let pill_w = 136.0;
+            let pill_w = 88.0;
             let pill_pos = Pos2::new(
                 (open_3d_rect.max.x - pill_w - 14.0).max(open_3d_rect.min.x + 8.0),
                 (open_3d_rect.max.y - pill_h - 14.0).max(open_3d_rect.min.y + 8.0),
@@ -135,17 +135,15 @@ impl Editor {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let orbit_on = self.ui.anim.orbit_mode;
-                                let mode_lbl = if orbit_on { "360" } else { "Pan" };
                                 let mode_icon = if orbit_on { "360" } else { "hand-move" };
-                                if mat_text_pill(
+                                if mat_icon_pill(
                                     ui,
-                                    Some(mode_icon),
-                                    mode_lbl,
-                                    "Toggle 360 Orbit / Pan camera mode",
+                                    mode_icon,
+                                    if orbit_on { "360 Orbit (tap for Pan)" } else { "Pan (tap for 360 Orbit)" },
                                     true,
                                     if orbit_on { MAT_LAVENDER } else { MAT_PEACH },
                                     true,
-                                    32.0,
+                                    Vec2::new(34.0, 32.0),
                                 )
                                 .clicked()
                                 {
@@ -203,6 +201,7 @@ impl Editor {
         }
 
         let panel_w = ui.available_width().max(180.0);
+        let panel_h = ui.available_height().max(90.0);
         let is_mobile = cfg!(target_os = "android") || panel_w < 760.0;
         let is_narrow = panel_w < 540.0;
         let pill_h = if is_mobile { 36.0 } else { 30.0 };
@@ -236,6 +235,7 @@ impl Editor {
             .corner_radius(CARD_RADIUS)
             .inner_margin(egui::Margin::same(4))
             .show(ui, |ui| {
+                ui.set_min_size(Vec2::new((panel_w - 8.0).max(160.0), (panel_h - 8.0).max(80.0)));
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 5.0);
 
                 egui::Frame::new()
@@ -244,8 +244,10 @@ impl Editor {
                     .corner_radius(12.0)
                     .inner_margin(egui::Margin::symmetric(8, 5))
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         egui::ScrollArea::horizontal()
                             .id_salt("ruanim_mat_header_row")
+                            .auto_shrink([false, true])
                             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                             .scroll_source(anim_scroll_source())
                             .show(ui, |ui| {
@@ -253,58 +255,51 @@ impl Editor {
                                     ui.spacing_mut().item_spacing.x = 5.0;
                                     ui.set_min_height(pill_h);
 
-                                    ui.label(
-                                        RichText::new("Anim")
-                                            .strong()
-                                            .size(if is_mobile { 15.0 } else { 14.0 })
-                                            .color(MAT_LAVENDER),
-                                    );
+                                    let (brand_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                                    rustudio_engine::ti::paint(ui.painter(), brand_r, "movie", MAT_LAVENDER);
 
                                     let is_rot = self.tool == Tool::Rotate;
                                     let is_mov = self.tool == Tool::Move;
-                                    if mat_text_pill(
+                                    if mat_icon_pill(
                                         ui,
-                                        Some("rotate-360"),
-                                        if is_narrow { "" } else { "Rotate" },
+                                        "rotate-360",
                                         "Rotate limb gizmo",
                                         is_rot,
                                         MAT_PEACH,
                                         true,
-                                        pill_h,
+                                        sq,
                                     )
                                     .clicked()
                                     {
                                         self.tool = Tool::Rotate;
                                     }
-                                    if mat_text_pill(
+                                    if mat_icon_pill(
                                         ui,
-                                        Some("arrows-move"),
-                                        if is_narrow { "" } else { "Move" },
+                                        "arrows-move",
                                         "Move limb gizmo",
                                         is_mov,
                                         MAT_PEACH,
                                         true,
-                                        pill_h,
+                                        sq,
                                     )
                                     .clicked()
                                     {
                                         self.tool = Tool::Move;
                                     }
 
-                                    let (space_icon, space_lbl) = if self.game.local_space {
-                                        ("axis-x", "Local")
+                                    let (space_icon, space_tip) = if self.game.local_space {
+                                        ("axis-x", "Local space (tap for World)")
                                     } else {
-                                        ("world", "World")
+                                        ("world", "World space (tap for Local)")
                                     };
-                                    if mat_text_pill(
+                                    if mat_icon_pill(
                                         ui,
-                                        Some(space_icon),
-                                        if is_narrow { "" } else { space_lbl },
-                                        "Toggle Local / World gizmo space",
+                                        space_icon,
+                                        space_tip,
                                         self.game.local_space,
                                         MAT_LAVENDER,
                                         true,
-                                        pill_h,
+                                        sq,
                                     )
                                     .clicked()
                                     {
@@ -562,35 +557,49 @@ impl Editor {
                 }
 
                 let Some(rig_r) = rig_r else {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(
-                            "No Rig or target selected. Select any Rig, Part, MeshPart, or Model in Workspace to animate.",
-                        )
-                        .color(MAT_TEXT_MUTED),
+                    let rem = ui.available_size();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(rem.x.max(160.0), rem.y.max(48.0)),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(
+                                    "No Rig or target selected. Select any Rig, Part, MeshPart, or Model in Workspace to animate.",
+                                )
+                                .color(MAT_TEXT_MUTED),
+                            );
+                        },
                     );
                     return;
                 };
 
                 let Some(clip_r) = clip_r else {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("No KeyframeSequence selected.").color(MAT_TEXT_MUTED));
-                        if mat_text_pill(
-                            ui,
-                            Some("plus"),
-                            "New Clip",
-                            "Create a new animation clip",
-                            true,
-                            MAT_LAVENDER,
-                            true,
-                            pill_h,
-                        )
-                        .clicked()
-                        {
-                            self.create_new_clip(rig_r);
-                        }
-                    });
+                    let rem = ui.available_size();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(rem.x.max(160.0), rem.y.max(48.0)),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("No KeyframeSequence selected.").color(MAT_TEXT_MUTED));
+                                if mat_text_pill(
+                                    ui,
+                                    Some("plus"),
+                                    "New Clip",
+                                    "Create a new animation clip",
+                                    true,
+                                    MAT_LAVENDER,
+                                    true,
+                                    pill_h,
+                                )
+                                .clicked()
+                                {
+                                    self.create_new_clip(rig_r);
+                                }
+                            });
+                        },
+                    );
                     return;
                 };
 
@@ -949,43 +958,40 @@ impl Editor {
                                     let dope_on = self.ui.anim.mode == AnimViewMode::Clip;
                                     let curves_on = self.ui.anim.mode == AnimViewMode::Graph;
                                     let ik_on = self.ui.anim.ik_mode;
-                                    if mat_text_pill(
+                                    if mat_icon_pill(
                                         ui,
-                                        Some("timeline"),
-                                        if is_narrow { "Dope" } else { "DopeSheet" },
+                                        "timeline",
                                         "DopeSheet timeline",
                                         dope_on,
                                         MAT_LAVENDER,
                                         true,
-                                        pill_h,
+                                        sq,
                                     )
                                     .clicked()
                                     {
                                         self.ui.anim.mode = AnimViewMode::Clip;
                                     }
-                                    if mat_text_pill(
+                                    if mat_icon_pill(
                                         ui,
-                                        Some("chart-line"),
-                                        "Curves",
+                                        "chart-line",
                                         "Curve Graph Editor",
                                         curves_on,
                                         MAT_LAVENDER,
                                         true,
-                                        pill_h,
+                                        sq,
                                     )
                                     .clicked()
                                     {
                                         self.ui.anim.mode = AnimViewMode::Graph;
                                     }
-                                    if mat_text_pill(
+                                    if mat_icon_pill(
                                         ui,
-                                        Some("bone"),
-                                        "IK",
+                                        "bone",
                                         "Interactive Limb IK solver (drag hands/feet)",
                                         ik_on,
                                         MAT_LAVENDER,
                                         true,
-                                        pill_h,
+                                        sq,
                                     )
                                     .clicked()
                                     {
@@ -993,25 +999,6 @@ impl Editor {
                                         if self.ui.anim.ik_mode {
                                             self.tool = Tool::Move;
                                         }
-                                    }
-                                    let tool_is_move = self.tool == Tool::Move;
-                                    if mat_text_pill(
-                                        ui,
-                                        Some(if tool_is_move { "arrows-move" } else { "rotate-360" }),
-                                        if tool_is_move { "Move" } else { "Rotate" },
-                                        "Switch between Rotate and Move",
-                                        true,
-                                        MAT_PEACH,
-                                        true,
-                                        pill_h,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.tool = if tool_is_move {
-                                            Tool::Rotate
-                                        } else {
-                                            Tool::Move
-                                        };
                                     }
 
                                     let gear_resp = mat_icon_pill(

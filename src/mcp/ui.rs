@@ -239,11 +239,7 @@ impl Editor {
         let t = crate::studio_ui::theme::current();
         let (col, text) = self.mcp_status_text();
         let clients = self.mcp.clients().len();
-        let label = if clients > 0 { format!("MCP {clients}") } else { "MCP".into() };
-        let font = egui::FontId::proportional(13.0);
-        let galley = ui.painter().layout_no_wrap(label, font, t.text);
-        let size = Vec2::new(galley.size().x + 26.0, 24.0);
-        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
         let bg = if self.mcp.panel_open {
             t.tab_active
         } else if resp.hovered() {
@@ -251,16 +247,17 @@ impl Editor {
         } else {
             Color32::TRANSPARENT
         };
-        ui.painter().rect_filled(r, 4.0, bg);
-        ui.painter()
-            .rect_stroke(r, 4.0, Stroke::new(1.0, t.divider), StrokeKind::Inside);
-        let dot = egui::pos2(r.min.x + 10.0, r.center().y);
-        ui.painter().circle_filled(dot, 4.0, col);
-        ui.painter().galley(
-            egui::pos2(r.min.x + 18.0, r.center().y - galley.size().y / 2.0),
-            galley,
-            t.text,
-        );
+        ui.painter().rect_filled(r, 6.0, bg);
+        let icon_r = egui::Rect::from_center_size(r.center(), Vec2::splat(16.0));
+        rustudio_engine::ti::paint(ui.painter(), icon_r, "mcp", t.text);
+        let dot_pos = egui::pos2(r.max.x - 5.5, r.min.y + 5.5);
+        ui.painter().circle_filled(dot_pos, 3.5, col);
+        if clients > 0 {
+            let badge = if clients > 9 { "9+".to_string() } else { clients.to_string() };
+            let bg_pos = egui::pos2(r.max.x - 5.5, r.max.y - 5.5);
+            ui.painter().circle_filled(bg_pos, 5.5, t.accent);
+            ui.painter().text(bg_pos, egui::Align2::CENTER_CENTER, badge, egui::FontId::proportional(8.5), t.text_on_accent);
+        }
         self.ui_rects.insert("mcp.button", r);
         if resp.on_hover_text(format!("MCP server: {text}")).clicked() {
             self.mcp.panel_open = !self.mcp.panel_open;
