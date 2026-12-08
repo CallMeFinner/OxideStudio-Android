@@ -1,24 +1,19 @@
-//! Built-in pure-Rust public reverse tunnel + permanent relay registration for
-//! the MCP server (no Termux, no external binaries).
-//! Uses `https://localtunnel.me/?new` and bridges incoming HTTP/SSE connections
-//! straight to `127.0.0.1:<local_port>`, while MCP's Bearer token enforces
-//! authentication on every request. Once live, automatically registers the
-//! tunnel with the configured permanent relay so Claude and ChatGPT can use a
-//! stable URL and Connect Code.
-
 use std::io;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::settings::normalize_relay_url;
 
-/// Re-register with the relay every 30 minutes so the mapping TTL never expires.
 const RELAY_REREGISTER_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+const RELAY_BACKOFF_SECS: [u64; 4] = [5, 10, 30, 60];
+const HEALTH_PROBE_INTERVAL: Duration = Duration::from_secs(45);
+const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_CONSECUTIVE_CONNECT_FAILURES: usize = 3;
 
 #[derive(Clone, Debug, Default)]
 pub struct TunnelState {
@@ -113,9 +108,6 @@ impl PublicTunnel {
         self.state.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    /// Updates relay configuration (e.g. after regenerating `connect_code`,
-    /// editing `relay_url`, or rotating the bearer token) and triggers an
-    /// immediate re-registration while keeping the active tunnel running.
     pub fn update_relay(&self, relay_url: String, connect_code: String, bearer_token: String) {
         let new_cfg = RelayConfig {
             relay_url: normalize_relay_url(&relay_url),
@@ -140,7 +132,6 @@ impl PublicTunnel {
             false
         };
 
-        // Best-effort cleanup of the old key if key or relay changed.
         if was_registered {
             if let Some(old) = old_cfg {
                 if old.connect_code != new_cfg.connect_code || old.relay_url != new_cfg.relay_url {
@@ -177,6 +168,75 @@ impl Drop for PublicTunnel {
     }
 }
 
+fn enable_tcp_keepalive(stream: &TcpStream) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = stream.as_raw_fd();
+        let one: libc::c_int = 1;
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+                (&one as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let idle: libc::c_int = 20;
+                let intvl: libc::c_int = 10;
+                let cnt: libc::c_int = 3;
+                libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_TCP,
+                    libc::TCP_KEEPIDLE,
+                    (&idle as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+                libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_TCP,
+                    libc::TCP_KEEPINTVL,
+                    (&intvl as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+                libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_TCP,
+                    libc::TCP_KEEPCNT,
+                    (&cnt as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = stream;
+    }
+}
+
+fn probe_tunnel_health(base_url: &str) -> bool {
+    let url = format!("{}/mcp", base_url.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(HEALTH_PROBE_TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    match agent
+        .get(&url)
+        .header("bypass-tunnel-reminder", "true")
+        .call()
+    {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            !matches!(status, 502 | 503 | 504)
+        }
+        Err(_) => false,
+    }
+}
+
 fn run_tunnel(
     local_port: u16,
     stop: Arc<AtomicBool>,
@@ -184,102 +244,172 @@ fn run_tunnel(
     state: Arc<Mutex<TunnelState>>,
     relay: Arc<Mutex<RelayConfig>>,
 ) {
-    let reg = register_tunnel();
-    let (host, remote_port, url, max_conn) = match reg {
-        Ok(v) => v,
-        Err(e) => {
-            if let Ok(mut g) = state.lock() {
-                g.running = false;
-                g.connecting = false;
-                g.error = Some(e);
-            }
-            return;
-        }
-    };
-    let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
-    let perm_url = relay.lock().ok().map(|c| c.permanent_url());
-    if let Ok(mut g) = state.lock() {
-        g.connecting = false;
-        g.public_url = Some(mcp_url.clone());
-        g.permanent_url = perm_url;
-        g.error = None;
-    }
-
-    // Dedicated relay keeper thread: registers immediately, refreshes every
-    // 30 minutes so TTL never expires, and re-registers on config updates.
-    // Relay errors never tear down the direct localtunnel bridge.
+    let current_mcp_url = Arc::new(Mutex::new(String::new()));
     let stop_relay = stop.clone();
     let rereg_relay = reregister_now.clone();
     let state_relay = state.clone();
     let relay_cfg = relay.clone();
-    let mcp_url_relay = mcp_url.clone();
+    let url_relay = current_mcp_url.clone();
     let relay_handle = thread::Builder::new()
         .name("mcp-relay-keeper".into())
         .spawn(move || {
-            run_relay_keeper(&mcp_url_relay, &stop_relay, &rereg_relay, &state_relay, &relay_cfg)
+            run_relay_keeper(&url_relay, &stop_relay, &rereg_relay, &state_relay, &relay_cfg)
         })
         .ok();
 
-    let pool_size = max_conn.clamp(1, 6);
-    let mut workers = Vec::with_capacity(pool_size);
-    for _ in 0..pool_size {
-        let stop_w = stop.clone();
-        let host_w = host.clone();
-        workers.push(thread::spawn(move || {
-            while !stop_w.load(Ordering::Relaxed) {
-                match TcpStream::connect((host_w.as_str(), remote_port)) {
-                    Ok(remote) => {
-                        let _ = remote.set_nodelay(true);
-                        if bridge_once(remote, local_port, &stop_w).is_err() {
-                            thread::sleep(Duration::from_millis(250));
+    let mut reg_backoff_idx = 0usize;
+
+    while !stop.load(Ordering::Relaxed) {
+        if let Ok(mut g) = state.lock() {
+            g.connecting = true;
+        }
+        let (host, remote_port, url, max_conn) = match register_tunnel() {
+            Ok(v) => {
+                reg_backoff_idx = 0;
+                v
+            }
+            Err(e) => {
+                if let Ok(mut g) = state.lock() {
+                    g.connecting = false;
+                    g.error = Some(e);
+                }
+                let wait = Duration::from_secs(RELAY_BACKOFF_SECS[reg_backoff_idx.min(RELAY_BACKOFF_SECS.len() - 1)]);
+                reg_backoff_idx = (reg_backoff_idx + 1).min(RELAY_BACKOFF_SECS.len() - 1);
+                let deadline = Instant::now() + wait;
+                while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(250));
+                }
+                continue;
+            }
+        };
+
+        let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
+        if let Ok(mut u) = current_mcp_url.lock() {
+            *u = mcp_url.clone();
+        }
+        let perm_url = relay.lock().ok().map(|c| c.permanent_url());
+        if let Ok(mut g) = state.lock() {
+            g.connecting = false;
+            g.public_url = Some(mcp_url.clone());
+            g.permanent_url = perm_url;
+            g.error = None;
+        }
+        reregister_now.store(true, Ordering::Release);
+
+        let gen_stop = Arc::new(AtomicBool::new(false));
+        let consecutive_failures = Arc::new(AtomicUsize::new(0));
+        let pool_size = max_conn.clamp(1, 6);
+        let mut workers = Vec::with_capacity(pool_size);
+        for _ in 0..pool_size {
+            let stop_w = stop.clone();
+            let gen_stop_w = gen_stop.clone();
+            let fail_w = consecutive_failures.clone();
+            let host_w = host.clone();
+            workers.push(thread::spawn(move || {
+                while !stop_w.load(Ordering::Relaxed) && !gen_stop_w.load(Ordering::Relaxed) {
+                    match TcpStream::connect((host_w.as_str(), remote_port)) {
+                        Ok(remote) => {
+                            fail_w.store(0, Ordering::Relaxed);
+                            let _ = remote.set_nodelay(true);
+                            enable_tcp_keepalive(&remote);
+                            if bridge_once(remote, local_port, &stop_w, &gen_stop_w).is_err() {
+                                thread::sleep(Duration::from_millis(250));
+                            }
+                        }
+                        Err(_) => {
+                            let fails = fail_w.fetch_add(1, Ordering::Relaxed) + 1;
+                            if fails >= MAX_CONSECUTIVE_CONNECT_FAILURES {
+                                gen_stop_w.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(600));
                         }
                     }
-                    Err(_) => {
-                        thread::sleep(Duration::from_millis(600));
-                    }
+                }
+            }));
+        }
+
+        let mut last_probe = Instant::now();
+        while !stop.load(Ordering::Relaxed) && !gen_stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(500));
+            if stop.load(Ordering::Relaxed) || gen_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if last_probe.elapsed() >= HEALTH_PROBE_INTERVAL {
+                last_probe = Instant::now();
+                if !probe_tunnel_health(&url) {
+                    gen_stop.store(true, Ordering::Relaxed);
+                    break;
                 }
             }
-        }));
+        }
+
+        gen_stop.store(true, Ordering::Relaxed);
+        for w in workers {
+            let _ = w.join();
+        }
     }
-    for w in workers {
-        let _ = w.join();
-    }
+
     if let Some(h) = relay_handle {
         let _ = h.join();
     }
 }
 
 fn run_relay_keeper(
-    mcp_url: &str,
+    current_mcp_url: &Mutex<String>,
     stop: &AtomicBool,
     reregister_now: &AtomicBool,
     state: &Mutex<TunnelState>,
     relay: &Mutex<RelayConfig>,
 ) {
-    let mut last_attempt: Option<Instant> = None;
+    let mut last_success: Option<Instant> = None;
+    let mut next_retry: Option<Instant> = None;
+    let mut backoff_idx = 0usize;
     while !stop.load(Ordering::Relaxed) {
-        let forced = reregister_now.swap(false, Ordering::Relaxed);
-        let due = last_attempt.map_or(true, |t| t.elapsed() >= RELAY_REREGISTER_INTERVAL);
-        if forced || due {
+        let forced = reregister_now.swap(false, Ordering::AcqRel);
+        let due_refresh = last_success.is_some_and(|t| t.elapsed() >= RELAY_REREGISTER_INTERVAL);
+        let due_retry = next_retry.is_some_and(|t| Instant::now() >= t);
+        if forced || due_refresh || due_retry {
+            let mcp_url = match current_mcp_url.lock() {
+                Ok(g) => g.clone(),
+                Err(_) => break,
+            };
+            if mcp_url.is_empty() {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
             let cfg = match relay.lock() {
                 Ok(g) => g.clone(),
                 Err(_) => break,
             };
-            let res = register_with_relay(&cfg, mcp_url);
-            last_attempt = Some(Instant::now());
+            let res = register_with_relay(&cfg, &mcp_url);
             if !stop.load(Ordering::Relaxed) {
                 if let Ok(mut g) = state.lock() {
                     g.permanent_url = Some(cfg.permanent_url());
-                    match res {
+                    match &res {
                         Ok(()) => {
                             g.relay_registered = true;
                             g.relay_error = None;
                         }
                         Err(e) => {
                             g.relay_registered = false;
-                            g.relay_error = Some(e);
+                            g.relay_error = Some(e.clone());
                         }
                     }
+                }
+            }
+            match res {
+                Ok(()) => {
+                    last_success = Some(Instant::now());
+                    next_retry = None;
+                    backoff_idx = 0;
+                }
+                Err(_) => {
+                    let delay = Duration::from_secs(
+                        RELAY_BACKOFF_SECS[backoff_idx.min(RELAY_BACKOFF_SECS.len() - 1)],
+                    );
+                    backoff_idx = (backoff_idx + 1).min(RELAY_BACKOFF_SECS.len() - 1);
+                    next_retry = Some(Instant::now() + delay);
                 }
             }
         }
@@ -382,14 +512,17 @@ fn register_tunnel() -> Result<(String, u16, String, usize), String> {
     Err(format!("Could not open public tunnel ({last_err})"))
 }
 
-fn bridge_once(mut remote: TcpStream, local_port: u16, stop: &AtomicBool) -> io::Result<()> {
+fn bridge_once(
+    mut remote: TcpStream,
+    local_port: u16,
+    stop: &AtomicBool,
+    gen_stop: &AtomicBool,
+) -> io::Result<()> {
     use std::io::{Read, Write};
-    // Wait for the first bytes from the remote client before connecting to the local MCP server.
-    // Connecting eagerly causes the local HTTP server to time out idle pool sockets and drop the tunnel (503).
     let _ = remote.set_read_timeout(Some(Duration::from_millis(500)));
     let mut first = [0u8; 4096];
     let first_n = loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) || gen_stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         match remote.read(&mut first) {
@@ -411,7 +544,7 @@ fn bridge_once(mut remote: TcpStream, local_port: u16, stop: &AtomicBool) -> io:
         let _ = io::copy(&mut r_in, &mut l_out);
         let _ = l_out.shutdown(std::net::Shutdown::Write);
     });
-    if !stop.load(Ordering::Relaxed) {
+    if !stop.load(Ordering::Relaxed) && !gen_stop.load(Ordering::Relaxed) {
         let _ = io::copy(&mut l_in, &mut r_out);
         let _ = r_out.shutdown(std::net::Shutdown::Write);
     }
