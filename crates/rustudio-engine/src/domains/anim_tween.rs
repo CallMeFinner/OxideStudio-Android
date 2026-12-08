@@ -103,6 +103,11 @@ fn tweens(lua: &Lua) -> mlua::AppDataRefMut<'_, Tweens> {
     lua.app_data_mut::<Tweens>().expect("tween state")
 }
 
+pub fn has_active(lua: &Lua) -> bool {
+    lua.app_data_ref::<Tweens>()
+        .is_some_and(|t| !t.active.is_empty() || !t.to_add.is_empty())
+}
+
 // ------------------------------------------------------------------ easing
 
 fn bounce_out(mut t: f64) -> f64 {

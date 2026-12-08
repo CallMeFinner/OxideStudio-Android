@@ -8228,8 +8228,11 @@ impl Runtime {
     pub fn gc_step(&self, dt: f64) {
         let lua = &self.lua;
         let used = lua.used_memory();
+        let is_edit = lua
+            .app_data_ref::<World>()
+            .is_some_and(|w| w.mode == RunMode::Edit);
         let gc_threshold = if cfg!(target_os = "android") {
-            8 * 1024 * 1024
+            if is_edit { 48 * 1024 * 1024 } else { 16 * 1024 * 1024 }
         } else {
             32 * 1024 * 1024
         };
@@ -8312,7 +8315,44 @@ impl Runtime {
         self.dispatch_impl(false);
     }
 
-    /// Runs deferred threads and queued signal fires until both are empty.
+    pub fn has_signal_listener(&self, r: Ref, name: &str) -> bool {
+        let Some(sigs) = self.lua.app_data_ref::<Signals>() else {
+            return false;
+        };
+        let key = (r, name.to_string());
+        sigs.conns.get(&key).is_some_and(|v| !v.is_empty())
+            || sigs.waiters.get(&key).is_some_and(|v| !v.is_empty())
+    }
+
+    pub fn has_pending_work(&self) -> bool {
+        let sched_busy = self.lua.app_data_ref::<Sched>().is_some_and(|s| {
+            !s.ready.is_empty() || !s.deferred.is_empty()
+        });
+        if sched_busy {
+            return true;
+        }
+        self.lua.app_data_ref::<World>().is_some_and(|w| {
+            !w.to_start.is_empty() || !w.events.is_empty()
+        })
+    }
+
+    pub fn next_timer_wait(&self, now: f64) -> Option<Duration> {
+        let s = self.lua.app_data_ref::<Sched>()?;
+        if !s.ready.is_empty() || !s.deferred.is_empty() {
+            return Some(Duration::ZERO);
+        }
+        let earliest = s
+            .timers
+            .iter()
+            .map(|t| (t.at - now).max(0.0))
+            .fold(f64::INFINITY, f64::min);
+        if earliest.is_finite() {
+            Some(Duration::from_secs_f64(earliest))
+        } else {
+            None
+        }
+    }
+
     pub fn dispatch(&self) {
         let android_budgeted = cfg!(target_os = "android") && !rustudio_core::sim_clock::on();
         self.dispatch_impl(android_budgeted);
@@ -8321,8 +8361,12 @@ impl Runtime {
     fn dispatch_impl(&self, android_budgeted: bool) {
         let lua = &self.lua;
         let dispatch_started = Instant::now();
+        let is_edit = lua
+            .app_data_ref::<World>()
+            .is_some_and(|w| w.mode == RunMode::Edit);
+        let budget_ms = if is_edit { 32 } else { 16 };
         for round in 0..mech::MAX_DISPATCH_ROUNDS {
-            if android_budgeted && round > 0 && dispatch_started.elapsed() >= Duration::from_millis(16) {
+            if android_budgeted && round > 0 && dispatch_started.elapsed() >= Duration::from_millis(budget_ms) {
                 return;
             }
             let starting: Vec<Ref> = lua

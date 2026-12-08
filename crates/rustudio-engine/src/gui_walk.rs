@@ -2459,12 +2459,13 @@ impl Walk<'_, '_> {
                             true,
                         )
                     } else {
+                        let steps = if cfg!(target_os = "android") { 2 } else { 8 };
                         quad_mesh(
                             rect,
                             Rect::from_min_max(egui::epaint::WHITE_UV, egui::epaint::WHITE_UV),
                             egui::TextureId::default(),
                             &f,
-                            8,
+                            steps,
                         )
                     }
                 }
@@ -2818,34 +2819,35 @@ impl Walk<'_, '_> {
                 ((c.a() as f32 * a).round() as u32).min(255) as u8,
             )
         };
-        let inner_non_rounded = if grad.is_none() {
-            rads.map(|rs| {
-                let max_r = rs.iter().copied().fold(0.0_f32, f32::max);
-                Rect::from_min_max(
-                    Pos2::new(rect.min.x + max_r, rect.min.y + max_r),
-                    Pos2::new(rect.max.x - max_r, rect.max.y - max_r),
-                )
-            })
-        } else {
-            None
-        };
+        let corner_boxes = rads.map(|[tl, tr, br, bl]| {
+            [
+                (tl >= 0.5).then(|| Rect::from_min_size(rect.min, egui::vec2(tl, tl))),
+                (tr >= 0.5).then(|| Rect::from_min_size(Pos2::new(rect.max.x - tr, rect.min.y), egui::vec2(tr, tr))),
+                (br >= 0.5).then(|| Rect::from_min_size(Pos2::new(rect.max.x - br, rect.max.y - br), egui::vec2(br, br))),
+                (bl >= 0.5).then(|| Rect::from_min_size(Pos2::new(rect.min.x, rect.max.y - bl), egui::vec2(bl, bl))),
+            ]
+        });
         for item in &mut self.items[start..] {
-            if let Some(inner) = inner_non_rounded {
-                if inner.is_positive() && inner.contains_rect(item.shape.visual_bounding_rect()) {
-                    continue;
-                }
+            let bounds = item.shape.visual_bounding_rect();
+            let touches_corner = corner_boxes.is_some_and(|boxes| {
+                !rect.contains_rect(bounds)
+                    || boxes.iter().flatten().any(|cb| bounds.intersects(*cb))
+            });
+            if grad.is_none() && !touches_corner {
+                continue;
             }
             item.tess = Arc::new(std::sync::OnceLock::new());
             if let Some(ref gr) = grad {
+                let aff = item.aff;
                 match &mut item.shape {
                     Shape::Mesh(m) => {
                         let mesh = Arc::make_mut(m);
                         for v in &mut mesh.vertices {
-                            v.color = mod_color(v.color, v.pos, gr);
+                            v.color = mod_color(v.color, aff.apply(v.pos), gr);
                         }
                     }
                     Shape::Rect(rs) => {
-                        let c = rs.rect.center();
+                        let c = aff.apply(rs.rect.center());
                         rs.fill = mod_color(rs.fill, c, gr);
                         if rs.stroke.width > 0.0 {
                             rs.stroke.color = mod_color(rs.stroke.color, c, gr);
@@ -2858,14 +2860,14 @@ impl Walk<'_, '_> {
                             let row_off = ts.pos.to_vec2() + row.pos.to_vec2();
                             for v in &mut Arc::make_mut(&mut row.row).visuals.mesh.vertices {
                                 let base = ov.unwrap_or(v.color);
-                                v.color = mod_color(base, (v.pos.to_vec2() + row_off).to_pos2(), gr);
+                                v.color = mod_color(base, aff.apply((v.pos.to_vec2() + row_off).to_pos2()), gr);
                             }
                         }
                     }
                     _ => {}
                 }
             }
-            if let Some(radii) = rads {
+            if let Some(radii) = rads.filter(|_| touches_corner) {
                 match &mut item.shape {
                     Shape::Mesh(m) => {
                         let clipped = clip_mesh_rounded(m, rect, radii);
@@ -3970,7 +3972,15 @@ impl Walk<'_, '_> {
             // stay crisp instead of fusing letters into a solid blob.
             let ppp = self.ctx.pixels_per_point().max(1.0);
             let eff_th = (th - 0.35 / ppp).max(0.25 / ppp);
-            let tap_count: usize = if th <= 0.85 { 4 } else if th <= 1.75 { 8 } else { 12 };
+            let tap_count: usize = if cfg!(target_os = "android") {
+                4
+            } else if th <= 0.85 {
+                4
+            } else if th <= 1.75 {
+                8
+            } else {
+                12
+            };
             let tap_c = if c.a() < 255 && c.a() > 0 {
                 let a_norm = c.a() as f32 / 255.0;
                 let per_tap = 1.0 - (1.0 - a_norm).powf(1.0 / 3.0);
@@ -3984,7 +3994,13 @@ impl Walk<'_, '_> {
             } else {
                 c
             };
-            let rings: usize = if th > 1.75 { 2 } else { 1 };
+            let rings: usize = if cfg!(target_os = "android") {
+                1
+            } else if th > 1.75 {
+                2
+            } else {
+                1
+            };
             for ring in 1..=rings {
                 let r_rad = eff_th * (ring as f32 / rings as f32);
                 for k in 0..tap_count {

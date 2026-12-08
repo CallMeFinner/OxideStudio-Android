@@ -1394,7 +1394,7 @@ impl Gui {
         self.vf_live.clear();
         self.image_use_tick = self.image_use_tick.wrapping_add(1).max(1);
         self.hits.clear();
-        self.hits_gen = self.hits_gen.wrapping_add(1);
+        let mut hits_dirty = false;
         self.world_batches.clear();
         self.poll_images(ctx);
         self.cache_check(ctx, inp.doc, inp.render_state);
@@ -1589,6 +1589,12 @@ impl Gui {
             // viewport's size, IgnoreGuiInset false).
             Roots::CoreGui => {
                 if let Some(core) = d.find_child(root, "CoreGui") {
+                    let core_scale = if cfg!(target_os = "android") && rect.width() < 768.0 && rect.width() > 0.0 {
+                        (rect.width() / 768.0).clamp(0.55, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let core_canvas = [rect.width() / core_scale, rect.height() / core_scale];
                     let mut stack: Vec<Ref> = children(d, core);
                     stack.reverse();
                     while let Some(g) = stack.pop() {
@@ -1601,8 +1607,8 @@ impl Gui {
                                     order: 1_000_000 + num(d, g, "DisplayOrder", 0.0) as i64,
                                     dist: 0.0,
                                     gui: g,
-                                    target: Target::Screen { origin: rect.min, scale: 1.0 },
-                                    canvas: [rect.width(), rect.height()],
+                                    target: Target::Screen { origin: rect.min, scale: core_scale },
+                                    canvas: core_canvas,
                                     abs_offset: [0.0, 0.0],
                                     clip_safe: false,
                                     is_core: true,
@@ -1724,8 +1730,10 @@ impl Gui {
         let mut drawn_roots: Vec<Ref> = Vec::with_capacity(roots.len());
         // (RUSTUDIO_GUI_CACHE_WHY: say why each GUI was walked)
         let why_on = debug_env(DebugEnv::Why);
+        let mut cur_roots: Vec<Ref> = Vec::with_capacity(roots.len());
         for root in roots {
             let g = root.gui;
+            cur_roots.push(g);
             let read_props = || {
                 let class = d.class_of(g).unwrap_or_default();
                 let class = class.as_str();
@@ -1876,7 +1884,6 @@ impl Gui {
                     let c = self.cache.get(&g).unwrap();
                     out.extend(c.shapes.iter().cloned());
                     self.hits.extend(c.hits.iter().cloned());
-                    self.hits_gen = self.hits_gen.wrapping_add(1);
                     crate::runtime::domains::services::perf::draw(crate::runtime::domains::services::perf::UI2D, c.ui2d.0, c.ui2d.1);
                     cached_roots += 1;
                     continue;
@@ -2351,9 +2358,7 @@ impl Gui {
                     opaque_core,
                 });
             }
-            if self.hits.len() > hits_from {
-                self.hits_gen = self.hits_gen.wrapping_add(1);
-            }
+            hits_dirty = true;
             drop(hit_scope);
             if let Some(mut c) = reuse {
                 // (drawn from what was kept: keep it)
@@ -2398,6 +2403,10 @@ impl Gui {
                     }
                 );
             }
+        }
+        if hits_dirty || cur_roots != self.last_drawn_roots {
+            self.last_drawn_roots = cur_roots;
+            self.hits_gen = self.hits_gen.wrapping_add(1);
         }
         // The world SurfaceGuis' triangles, then every world root's in order.
         {

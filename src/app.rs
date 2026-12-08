@@ -5738,17 +5738,41 @@ impl RustudioApp {
 
     fn schedule_plugin_repaint(ed: &Editor, ctx: &egui::Context) {
         if !ed.place_loading() && !ed.on_start_page() && ed.plugins.needs_idle_tick() {
-            let core_gui_active = ed
+            let core_gui_visible = ed
                 .game
                 .doc
                 .find_child(ed.game.doc.dom.root_ref(), "CoreGui")
                 .and_then(|cg| ed.game.doc.dom.get_by_ref(cg))
-                .is_some_and(|i| !i.children().is_empty());
-            let active_plugin_ui = ed.plugin_ui.has_open_animation_widget() || core_gui_active;
+                .is_some_and(|cg| {
+                    cg.children().iter().any(|&c| {
+                        ed.game.doc.class_of(c).as_deref() == Some("ScreenGui")
+                            && !matches!(
+                                ed.game.doc.prop(c, "Enabled"),
+                                Some(rbx_dom_weak::types::Variant::Bool(false))
+                            )
+                    })
+                });
+            let active_plugin_ui = ed.plugin_ui.has_open_animation_widget()
+                || (core_gui_visible && ed.plugins.wants_active_frame())
+                || ed.plugins.wants_active_frame();
             if active_plugin_ui {
-                ctx.request_repaint();
+                let fps_cap = rustudio_core::rustudio_settings::fps_limit();
+                if cfg!(target_os = "android") {
+                    if let Some(cap) = fps_cap.filter(|&c| c > 0.0) {
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / cap));
+                    } else {
+                        ctx.request_repaint();
+                    }
+                } else {
+                    ctx.request_repaint();
+                }
             } else {
-                ctx.request_repaint_after(PLUGIN_IDLE_INTERVAL);
+                let wait = ed
+                    .plugins
+                    .next_idle_wake()
+                    .map(|w| w.clamp(std::time::Duration::from_millis(16), PLUGIN_IDLE_INTERVAL))
+                    .unwrap_or(PLUGIN_IDLE_INTERVAL);
+                ctx.request_repaint_after(wait);
             }
         }
     }
