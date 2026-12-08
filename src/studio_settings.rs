@@ -855,7 +855,7 @@ impl Dialog {
         if q.is_empty() {
             return true;
         }
-        "themes dark light christmas xml import export palette color appearance".contains(&q)
+        "themes dark light rose pine christmas xml import export palette color appearance".contains(&q)
             || RUSTUDIO_PAGE_NAME.contains(&q)
     }
 
@@ -1671,6 +1671,7 @@ impl Dialog {
                 let mut builtins: Vec<(&str, &str, Option<&str>, theme::ThemePalette)> = vec![
                     ("dark", "Dark", None, theme::dark_palette()),
                     ("light", "Light", None, theme::light_palette()),
+                    ("rose-pine", "Rosé Pine", None, theme::rose_pine_palette()),
                 ];
                 if show_christmas {
                     let badge = if theme::is_christmas_season() { Some("NEW!") } else { None };

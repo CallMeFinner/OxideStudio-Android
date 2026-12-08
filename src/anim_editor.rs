@@ -6987,7 +6987,7 @@ impl Editor {
                                 && i.pointer.press_origin().is_some_and(|p| lane_col_rect.contains(p));
                             (i.pointer.middle_down(), prim, i.pointer.delta())
                         });
-                        if (mid_down || (prim_press_in_lanes && !ui.ctx().is_using_pointer())) && pd.x.abs() > 0.1 {
+                        if (mid_down || (prim_press_in_lanes && !ui.ctx().egui_is_using_pointer())) && pd.x.abs() > 0.1 {
                             self.ui.anim.timeline_pan =
                                 apply_timeline_pan_delta(self.ui.anim.timeline_pan, pd.x, max_pan_px);
                             ui.ctx().request_repaint();
@@ -8260,7 +8260,7 @@ impl Editor {
                             && i.pointer.press_origin().is_some_and(|p| plot.contains(p));
                         (i.pointer.middle_down(), prim, i.pointer.delta())
                     });
-                    if (mid_down || (prim_in_plot && !ui.ctx().is_using_pointer())) && pd.x.abs() > 0.1 {
+                    if (mid_down || (prim_in_plot && !ui.ctx().egui_is_using_pointer())) && pd.x.abs() > 0.1 {
                         self.ui.anim.timeline_pan =
                             apply_timeline_pan_delta(self.ui.anim.timeline_pan, pd.x, max_pan_px);
                         ui.ctx().request_repaint();

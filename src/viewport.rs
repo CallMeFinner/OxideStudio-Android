@@ -1606,7 +1606,8 @@ impl Editor {
                     // even if the thumb drifted onto a side/bottom panel or floating window.
                     // Never skip joystick touches for ScreenGui elements or resize handles beneath it.
                     let owns_joy = self.editor_joystick.active_touch() == Some(tid);
-                    if !owns_joy && (self.game.touch.is_ui_touch(tid) || self.is_on_viewport_overlay(&ctx, pos)) {
+                    let on_core_gui = self.ui.show_gui && self.plugin_ui.core_object_at(pos).is_some();
+                    if !owns_joy && (self.game.touch.is_ui_touch(tid) || self.is_on_viewport_overlay(&ctx, pos) || on_core_gui) {
                         continue;
                     }
                     let _ = self.editor_joystick.handle_touch(tid, phase, pos, rect, driving, &joystick_cfg);

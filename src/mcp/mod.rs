@@ -426,6 +426,11 @@ impl Mcp {
         self.next_id += 1;
         self.next_id
     }
+
+    /// Calls still running or waiting for user confirmation.
+    pub(crate) fn has_work(&self) -> bool {
+        !self.pending.is_empty() || !self.confirm.is_empty()
+    }
 }
 
 /// What a tool does now: answered, or an operation to poll.

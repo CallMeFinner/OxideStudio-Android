@@ -1155,6 +1155,9 @@ impl UserData for $ty {
         });
     }
 
+    // No __eq (matches Roblox: an Instance's metatable has __index, __newindex,
+    // __namecall, __tostring and no __eq). Each instance is interned to one Lua
+    // value, so `==` and `table.find` compare identities directly in the VM.
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
             Ok(world(lua)?
@@ -1163,9 +1166,6 @@ impl UserData for $ty {
                 .get_by_ref(this.0)
                 .map(|i| i.name.clone())
                 .unwrap_or_default())
-        });
-        m.add_meta_method(MetaMethod::Eq, |_, this, o: Value| {
-            Ok(opt_inst(&o) == Some(this.0))
         });
     }
 }
@@ -6603,6 +6603,7 @@ pub fn luau_flags() {
         for f in [
             "LuauCompileReuseLocalRegs",
             "LuauCompileReuseLowersLimit",
+            "LuauTableFindImprovement",
             "LuauExperimentalIfLocalSyntax",
             "DebugLuauWhileLocalSyntax",
             "LuauExportValueSyntax",

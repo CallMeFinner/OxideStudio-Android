@@ -792,7 +792,10 @@ pub fn init(persist: bool) {
     let mut s = STORE.write().unwrap();
     s.vals = Some(vals);
     s.file = Some(f);
+    SETTINGS_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
+
+static SETTINGS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn saved(key: &str) -> Option<Value> {
     STORE.read().unwrap().vals.as_ref()?.get(key).cloned()
@@ -815,6 +818,7 @@ pub fn set(key: &str, v: Option<Value>) {
     };
     if changed {
         s.dirty = Some(Instant::now());
+        SETTINGS_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -1383,11 +1387,35 @@ fn resolve_choice_index(
 }
 
 pub fn performance_choice(key: &str) -> usize {
+    thread_local! {
+        static CACHE: std::cell::RefCell<(u64, Vec<(&'static str, usize)>)> =
+            const { std::cell::RefCell::new((0, Vec::new())) };
+    }
     let o = opt(key);
     let OptKind::Choice(items) = o.kind else { return 0 };
+    let generation = SETTINGS_GEN.load(std::sync::atomic::Ordering::Acquire);
+    let cached = CACHE.with(|c| {
+        let mut b = c.borrow_mut();
+        if b.0 != generation {
+            b.0 = generation;
+            b.1.clear();
+            return None;
+        }
+        b.1.iter().find(|(k, _)| *k == o.key).map(|(_, v)| *v)
+    });
+    if let Some(idx) = cached {
+        return idx;
+    }
     let env_val = env(o.env);
     let saved_val = saved(key).and_then(|v| v.as_str().map(str::to_owned));
-    resolve_choice_index(key, items, env_val.as_deref(), saved_val.as_deref(), choice_default(key))
+    let idx = resolve_choice_index(key, items, env_val.as_deref(), saved_val.as_deref(), choice_default(key));
+    CACHE.with(|c| {
+        let mut b = c.borrow_mut();
+        if b.0 == generation {
+            b.1.push((o.key, idx));
+        }
+    });
+    idx
 }
 
 /// The selected choice's saved id for a Performance row ("50", "low", "off"),
