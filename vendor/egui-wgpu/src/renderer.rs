@@ -815,16 +815,14 @@ impl Renderer {
 
         let (texture, origin, bind_group) = if let Some(pos) = image_delta.pos {
             // update the existing texture
-            let Texture {
-                texture,
+            let Some(Texture {
+                texture: Some(texture),
                 bind_group,
-                options,
-            } = self
-                .textures
-                .remove(&id)
-                .expect("Tried to update a texture that has not been allocated yet.");
-            let texture = texture.expect("Tried to update user texture.");
-            let options = options.expect("Tried to update user texture.");
+                options: Some(options),
+            }) = self.textures.remove(&id)
+            else {
+                return;
+            };
             let origin = wgpu::Origin3d {
                 x: pos[0] as u32,
                 y: pos[1] as u32,
@@ -1031,13 +1029,13 @@ impl Renderer {
     ) {
         profiling::function_scope!();
 
-        let Texture {
+        let Some(Texture {
             bind_group: user_texture_binding,
             ..
-        } = self
-            .textures
-            .get_mut(&id)
-            .expect("Tried to update a texture that has not been allocated yet.");
+        }) = self.textures.get_mut(&id)
+        else {
+            return;
+        };
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             compare: None,

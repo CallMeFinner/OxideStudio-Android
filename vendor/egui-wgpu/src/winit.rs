@@ -168,9 +168,14 @@ impl Painter {
             wgpu::PresentMode::Fifo
         } else if present_mode == wgpu::PresentMode::AutoNoVsync
             && !surface_state.present_modes.contains(&wgpu::PresentMode::Immediate)
-            && surface_state.present_modes.contains(&wgpu::PresentMode::Mailbox)
         {
-            wgpu::PresentMode::Mailbox
+            if surface_state.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+                wgpu::PresentMode::Mailbox
+            } else if surface_state.present_modes.contains(&wgpu::PresentMode::FifoRelaxed) {
+                wgpu::PresentMode::FifoRelaxed
+            } else {
+                wgpu::PresentMode::Fifo
+            }
         } else {
             present_mode
         };
@@ -193,7 +198,7 @@ impl Painter {
             format: render_state.target_format,
             present_mode,
             alpha_mode: surface_state.alpha_mode,
-            view_formats: vec![render_state.target_format],
+            view_formats: vec![],
             ..match surface_state
                 .surface
                 .get_default_config(&render_state.adapter, width, height)
@@ -447,8 +452,12 @@ impl Painter {
         let width = width_in_pixels.get();
         let height = height_in_pixels.get();
 
-        let render_state = self.render_state.as_ref().unwrap();
-        let surface_state = self.surfaces.get_mut(&viewport_id).unwrap();
+        let Some(render_state) = self.render_state.as_ref() else {
+            return;
+        };
+        let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
+            return;
+        };
 
         surface_state.width = width;
         surface_state.height = height;
@@ -762,6 +771,13 @@ impl Painter {
                         self.context.request_repaint_of(viewport_id);
                     }
                     SurfaceErrorAction::SkipFrame => {}
+                }
+                {
+                    let mut renderer = render_state.renderer.write();
+                    #[expect(clippy::iter_over_hash_type)]
+                    for id in textures_delta.free.drain() {
+                        renderer.free_texture(&id);
+                    }
                 }
                 return vsync_sec;
             }

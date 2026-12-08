@@ -145,13 +145,5 @@ pub fn drop_later<T: Send + 'static>(value: T) {
 /// frees the memory there, instead of when wgpu next collects resources on
 /// the thread that submits. Only for textures nothing will draw with again.
 pub fn destroy_later<T: Send + 'static>(textures: Vec<wgpu::Texture>, rest: T) {
-    struct Destroy(Vec<wgpu::Texture>);
-    impl Drop for Destroy {
-        fn drop(&mut self) {
-            for t in &self.0 {
-                t.destroy();
-            }
-        }
-    }
-    drop_later((Destroy(textures), rest));
+    drop_later((textures, rest));
 }

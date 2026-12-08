@@ -928,7 +928,7 @@ impl RustudioApp {
     /// to the engine's GUI safe-area insets.
     fn poll_android_insets(&mut self, ctx: &egui::Context) {
         let size = ctx.viewport_rect().size();
-        let due = self.android_insets.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250))
+        let due = self.android_insets.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(2000))
             || self.android_insets.2 != size;
         if !due {
             return;
@@ -5476,6 +5476,17 @@ impl eframe::App for RustudioApp {
             self.ed.game.assets.clear_memory();
             self.ed.game.textures.trim();
             self.ed.toolbox.thumbs.clear_mem();
+            rustudio_core::assets::clear_static_caches();
+            rustudio_engine::runtime::domains::media::clear_pcm_cache();
+            rustudio_engine::bytecode_cache::clear_memory();
+            rustudio_render::hsr::clear_caches();
+            rustudio_render::wrap::clear_caches();
+            rustudio_render::skin::clear_cpu_caches();
+            self.ed.plugin_ui.clear_textures();
+            self.ed.plugin_bar.clear_textures();
+            if let Some(lua) = self.ed.plugins.edit_lua() {
+                let _ = lua.gc_collect();
+            }
         }
         rustudio_render::pipeline_cache::save(true);
         // Going to the background: the free heap pages go back now, so the
@@ -5968,7 +5979,7 @@ impl RustudioApp {
                         .map(|d| d.as_millis() as u64)
                         .unwrap_or(0);
                     let prev = LAST_FG_TRIM_MS.load(std::sync::atomic::Ordering::Relaxed);
-                    if now_ms.saturating_sub(prev) >= 5_000 {
+                    if now_ms.saturating_sub(prev) >= 30_000 {
                         LAST_FG_TRIM_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
                         true
                     } else {
@@ -5980,10 +5991,12 @@ impl RustudioApp {
                     self.ed.game.trim_memory(rs.as_ref(), background_critical);
                     self.ed.toolbox.thumbs.clear_mem();
                     if level >= 15 {
-                        self.ed.game.doc.trim_history_emergency();
-                        rustudio_physics::physics_mesh::clear_shape_cache();
-                        rustudio_render::skin::clear_caches();
+                        rustudio_render::skin::clear_cpu_caches();
+                        rustudio_render::hsr::clear_caches();
+                        rustudio_render::wrap::clear_caches();
                         if background_critical {
+                            self.ed.game.doc.trim_history_emergency();
+                            rustudio_physics::physics_mesh::clear_shape_cache();
                             self.ed.plugin_ui.clear_textures();
                             self.ed.plugin_bar.clear_textures();
                             if let Some(lua) = self.ed.plugins.edit_lua() {
@@ -7445,7 +7458,12 @@ impl RustudioApp {
             #[cfg(target_os = "android")]
             if let Some(cap) = fps_cap.filter(|&c| c > 0.0 && !has_input && ed.drag.is_none()) {
                 let period = std::time::Duration::from_secs_f32((1.0 / cap).clamp(0.001, 0.2));
-                ctx.request_repaint_after(period);
+                let remaining = period.saturating_sub(frame_start.elapsed());
+                if remaining.is_zero() {
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(remaining);
+                }
             } else {
                 ctx.request_repaint();
             }
