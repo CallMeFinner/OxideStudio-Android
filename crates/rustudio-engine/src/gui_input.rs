@@ -2638,7 +2638,35 @@ impl Gui {
                         .rev()
                         .find(|h| h.scrollbar.is_some() && point_in_quad(&h.quad, t.pos) && h.clip.is_none_or(|c| point_in_quad(&c, t.pos)))
                         .cloned();
-                    let top_sink = under.iter().rev().find(|h| h.textbox || h.active || h.drag).cloned();
+                    let max_w = rect.width() * 0.95;
+                    let max_h = rect.height() * 0.95;
+                    let is_visible_ui = |h: &Hit| -> bool {
+                        if !h.painted {
+                            return false;
+                        }
+                        let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+                        let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+                        for q in h.quad {
+                            min_x = min_x.min(q.x);
+                            max_x = max_x.max(q.x);
+                            min_y = min_y.min(q.y);
+                            max_y = max_y.max(q.y);
+                        }
+                        !(max_x - min_x >= max_w && max_y - min_y >= max_h)
+                    };
+                    let top_sink = under
+                        .iter()
+                        .rev()
+                        .find(|h| {
+                            h.textbox
+                                || h.active
+                                || h.drag
+                                || h.scrolling
+                                || h.scroll_ancestor.is_some()
+                                || h.opaque_core
+                                || is_visible_ui(h)
+                        })
+                        .cloned();
                     let top_press = under
                         .iter()
                         .rev()
@@ -2764,6 +2792,7 @@ impl Gui {
                         // (a finger landing stops the canvas gliding)
                         self.events.push(GuiEvent::ScrollDrag(sf, [0.0, 0.0]));
                     }
+                    let finger_sunk = sunk || dragging.is_some() || scroll.is_some();
                     self.touch_fingers.insert(
                         t.id,
                         TouchFinger {
@@ -2771,7 +2800,7 @@ impl Gui {
                             y,
                             start: (x, y),
                             since: now_t,
-                            sunk: sunk || dragging.is_some(),
+                            sunk: finger_sunk,
                             pressed,
                             under: now,
                             began_on: began_on.clone(),
@@ -2783,7 +2812,7 @@ impl Gui {
                             moved_at: now_t,
                         },
                     );
-                    out.push(TouchOut { id: t.id, state: t.state, x, y, dx: 0.0, dy: 0.0, sunk, began_on });
+                    out.push(TouchOut { id: t.id, state: t.state, x, y, dx: 0.0, dy: 0.0, sunk: finger_sunk, began_on });
                 }
                 TouchState::Change => {
                     let Some(f) = self.touch_fingers.get_mut(&t.id) else { continue };

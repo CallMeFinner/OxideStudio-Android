@@ -789,7 +789,11 @@ impl Walk<'_, '_> {
             let sort_order = enum_u32(d.prop(lay, "SortOrder")).unwrap_or(2);
             match sort_order {
                 0 => order.sort_by(|a, b| name_str(d, *a).cmp(name_str(d, *b))),
-                2 => order.sort_by_key(|k| num(d, *k, "LayoutOrder", 0.0) as i64),
+                2 => order.sort_by(|a, b| {
+                    let la = num(d, *a, "LayoutOrder", 0.0) as i64;
+                    let lb = num(d, *b, "LayoutOrder", 0.0) as i64;
+                    la.cmp(&lb).then_with(|| name_str(d, *a).cmp(name_str(d, *b)))
+                }),
                 _ => {}
             }
             let halign = enum_u32(d.prop(lay, "HorizontalAlignment")).unwrap_or(1); // Center 0, Left 1, Right 2
@@ -811,9 +815,9 @@ impl Walk<'_, '_> {
                 let max_cells = num(d, lay, "FillDirectionMaxCells", 0.0) as usize;
                 let start_corner = enum_u32(d.prop(lay, "StartCorner")).unwrap_or(0); // TL 0, TR 1, BL 2, BR 3
                 let fit = if vertical {
-                    ((content.height() + py) / (ch + py).max(1e-3)).floor()
+                    ((content.height() + py + 1e-3) / (ch + py).max(1e-3)).floor()
                 } else {
-                    ((content.width() + px) / (cw + px).max(1e-3)).floor()
+                    ((content.width() + px + 1e-3) / (cw + px).max(1e-3)).floor()
                 };
                 let mut per_line = (fit as usize).max(1);
                 if max_cells > 0 {
@@ -2608,8 +2612,8 @@ impl Walk<'_, '_> {
                 clip: (dn.clip != Rect::EVERYTHING).then_some(dn.clip),
                 button: interactable && is_button,
                 textbox,
-                sink: interactable && (is_button || textbox || active),
-                active: interactable && boolp(d, r, "Active", is_button),
+                sink: interactable && (is_button || textbox || scrolling_enabled || active),
+                active: interactable && boolp(d, r, "Active", is_button || textbox || scrolling),
                 scrolling: scrolling_enabled,
                 scroll_ancestor: dn.scroll_ancestor,
                 page_layout,

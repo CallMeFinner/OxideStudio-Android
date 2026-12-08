@@ -3040,6 +3040,21 @@ impl Editor {
                             buf.text.chars().take(idx).filter(|&c| c == '\n').count() + 1
                         });
                     let lines = buf.text.split('\n').count().max(1);
+                    let (atlas_size, atlas_fill, font_count) = ui.ctx().fonts(|f| {
+                        (f.font_image_size(), f.font_atlas_fill_ratio(), f.definitions().font_data.len())
+                    });
+                    let atlas_gen: u64 = ui.ctx().data_mut(|d| {
+                        let id = egui::Id::new("script_editor_atlas_gen");
+                        let (mut gen, prev_size, prev_fill, prev_fonts) = d
+                            .get_temp::<(u64, [usize; 2], f32, usize)>(id)
+                            .unwrap_or((0, atlas_size, atlas_fill, font_count));
+                        if atlas_size != prev_size || atlas_fill < prev_fill || font_count != prev_fonts {
+                            gen = gen.wrapping_add(1);
+                        }
+                        d.insert_temp(id, (gen, atlas_size, atlas_fill, font_count));
+                        gen
+                    });
+                    let atlas_sig = (atlas_gen, atlas_size, ui.ctx().pixels_per_point().to_bits());
                     let gutter_key = (
                         lines,
                         error_line,
@@ -3048,10 +3063,11 @@ impl Editor {
                         pal.danger.to_array(),
                         pal.text.to_array(),
                         pal.text_dim.to_array(),
+                        atlas_sig,
                     );
                     let gutter_cache_id = egui::Id::new(("script_gutter_galley", r));
                     let cached_gutter: Option<Arc<egui::Galley>> = ui.ctx().data(|d| {
-                        d.get_temp::<((usize, Option<usize>, Option<usize>, u32, [u8; 4], [u8; 4], [u8; 4]), Arc<egui::Galley>)>(gutter_cache_id)
+                        d.get_temp::<((usize, Option<usize>, Option<usize>, u32, [u8; 4], [u8; 4], [u8; 4], (u64, [usize; 2], u32)), Arc<egui::Galley>)>(gutter_cache_id)
                             .and_then(|(k, g)| (k == gutter_key).then_some(g))
                     });
                     let galley = if let Some(g) = cached_gutter {
@@ -3211,9 +3227,10 @@ impl Editor {
                             font.size.to_bits(),
                             matches_hash,
                             theme_sig,
+                            atlas_sig,
                         );
                         if let Some(g) = ui.ctx().data(|d| {
-                            d.get_temp::<((u64, usize, Option<usize>, bool, u32, u32, u64, ([u8; 4], [u8; 4], [u8; 4])), Arc<egui::Galley>)>(hl_cache_id)
+                            d.get_temp::<((u64, usize, Option<usize>, bool, u32, u32, u64, ([u8; 4], [u8; 4], [u8; 4]), (u64, [usize; 2], u32)), Arc<egui::Galley>)>(hl_cache_id)
                                 .and_then(|(k, g)| (k == key).then_some(g))
                         }) {
                             return g;
