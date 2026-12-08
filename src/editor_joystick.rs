@@ -339,6 +339,22 @@ impl EditorJoystick {
         Self::anchored_rect(viewport_rect, cfg.size, cfg.anchor_offset, false)
     }
 
+    pub fn dynamic_zone(viewport_rect: Rect) -> Rect {
+        if !viewport_rect.is_positive() {
+            return Rect::NOTHING;
+        }
+        Rect::from_min_max(
+            Pos2::new(
+                viewport_rect.min.x,
+                viewport_rect.min.y + viewport_rect.height() * 0.42,
+            ),
+            Pos2::new(
+                viewport_rect.min.x + viewport_rect.width() * 0.42,
+                viewport_rect.max.y,
+            ),
+        )
+    }
+
     pub fn camera_base_rect(viewport_rect: Rect, config: &JoystickConfig) -> Rect {
         if !config.camera_joystick_enabled {
             return Rect::NOTHING;
@@ -445,7 +461,12 @@ impl EditorJoystick {
         }
         match phase {
             TouchPhase::Start => {
-                if self.active_touch.is_none() && base.contains(pos) {
+                let in_move_zone = if config.dynamic_mode {
+                    base.contains(pos) || Self::dynamic_zone(viewport_rect).contains(pos)
+                } else {
+                    base.contains(pos)
+                };
+                if self.active_touch.is_none() && in_move_zone {
                     self.active_touch = Some(id);
                     self.pointer_active = false;
                     self.dynamic_origin = if config.dynamic_mode { Some(pos) } else { None };
@@ -751,7 +772,7 @@ impl EditorJoystick {
                     Stroke::new(2.0, white(0.95)),
                 );
                 painter.circle_filled(knob_pos, end_r * 0.46, white(0.35));
-            } else {
+            } else if customizing {
                 let idle_outer_r = (radius * 0.62).max(12.0);
                 let idle_inner_r = (radius * 0.28).max(6.0);
                 painter.circle(
@@ -923,50 +944,6 @@ impl EditorJoystick {
         let pal = crate::studio_ui::theme::current();
 
         if !self.show_customizer {
-            if self.is_active() {
-                return rects;
-            }
-            let base = Self::base_rect(viewport_rect, config);
-            if !base.is_positive() {
-                return rects;
-            }
-            let btn_size = EguiVec2::new(24.0, 24.0);
-            let btn_pos = Pos2::new(
-                (base.max.x + 4.0).min(viewport_rect.max.x - btn_size.x - 6.0),
-                (base.min.y - 4.0).max(viewport_rect.min.y + 6.0),
-            );
-            let resp = Area::new(Id::new("editor_joystick_customizer_trigger"))
-                .order(Order::Foreground)
-                .fixed_pos(btn_pos)
-                .interactable(true)
-                .show(ctx, |ui| {
-                    let (r, r_resp) = ui.allocate_exact_size(btn_size, Sense::click());
-                    let bg = if r_resp.hovered() {
-                        Color32::from_rgba_unmultiplied(38, 42, 52, 220)
-                    } else {
-                        Color32::from_rgba_unmultiplied(24, 27, 34, 175)
-                    };
-                    ui.painter().circle(
-                        r.center(),
-                        11.0,
-                        bg,
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 130)),
-                    );
-                    ui.painter().text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        "⚙",
-                        FontId::proportional(12.5),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 220),
-                    );
-                    if r_resp.clicked() {
-                        self.show_customizer = true;
-                        self.customizer_selected = Some(CustomizerTarget::Move);
-                        self.reset();
-                    }
-                    r_resp.on_hover_text("Customize Joystick");
-                });
-            rects.push(resp.response.rect);
             return rects;
         }
 

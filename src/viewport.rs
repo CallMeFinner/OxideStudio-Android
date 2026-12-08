@@ -1463,6 +1463,7 @@ impl Editor {
             || self.is_on_viewport_overlay(ctx, pos)
             || self.mobile_window_rects.iter().any(|r| r.contains(pos))
             || self.mobile_drag_rects.iter().any(|r| r.contains(pos))
+            || self.plugin_widget_rects().iter().any(|(_, r)| r.contains(pos))
         {
             return true;
         }
@@ -1643,7 +1644,8 @@ impl Editor {
         // Editor virtual joystick (left side) & right-side touch camera rotation (Edit mode only).
         self.joystick_config.enabled = rustudio_core::rustudio_settings::joystick_enabled();
         let joystick_cfg = self.joystick_config;
-        let show_joystick = !driving && joystick_cfg.enabled && !rustudio_engine::touch_input::kbm_active();
+        let anim_split_active = self.ui.anim.anim_open && self.ui.anim.split_view;
+        let show_joystick = !driving && !anim_split_active && joystick_cfg.enabled && !rustudio_engine::touch_input::kbm_active();
         if self.editor_joystick.update_fade(show_joystick, dt) {
             ctx.request_repaint();
         }
@@ -2585,9 +2587,11 @@ impl Editor {
             let _s = rustudio_core::bench::scope("vp_view_selector");
             self.draw_viewport_hud(ui, rect);
             self.draw_gui_selection_overlay(&painter, rect);
-            self.draw_gui_quick_actions_bar(ui, rect);
+            if !anim_split_active {
+                self.draw_gui_quick_actions_bar(ui, rect);
+            }
             self.draw_drag_hotkeys(&painter, rect);
-            if self.ui.ribbon_collapsed {
+            if self.ui.ribbon_collapsed && !anim_split_active {
                 let toolbar_rects = self.collapsed_viewport_toolbar(&ctx, rect, joystick_zone, native_view_selector);
                 self.game.touch.zones.ui.extend_from_slice(&toolbar_rects);
                 self.ui.collapsed_toolbar_rects = toolbar_rects;
@@ -5227,7 +5231,7 @@ impl Editor {
         };
         let bottom_gap = if rot_below { rot_stem + 12.0 } else { handle_half + 8.0 };
         let top_gap = if rot_below { handle_half + 8.0 } else { rot_stem + 12.0 };
-        let bar_w = 300.0f32.min((viewport.width() - 12.0).max(120.0));
+        let bar_w = 248.0f32.min((viewport.width() - 12.0).max(120.0));
         let bar_h = 30.0f32;
         let x = (gui_rect.center().x - bar_w * 0.5)
             .clamp(viewport.left() + 6.0, (viewport.right() - bar_w - 6.0).max(viewport.left() + 6.0));
@@ -5251,28 +5255,36 @@ impl Editor {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui.small_button("Scale").on_hover_text("Convert Position & Size to Scale").clicked() {
+                            let icon_btn = |ui: &mut egui::Ui, icon: &str, tip: &str, col: Color32| -> bool {
+                                let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(r, 5.0, pal.hover);
+                                }
+                                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(r.center(), egui::Vec2::splat(16.0)), icon, col);
+                                resp.on_hover_text(tip).clicked()
+                            };
+                            if icon_btn(ui, "percentage", "Convert Position & Size to Scale", pal.text) {
                                 self.convert_gui_scale_offset(true);
                             }
-                            if ui.small_button("Px").on_hover_text("Convert Position & Size to Offset (px)").clicked() {
+                            if icon_btn(ui, "ruler", "Convert Position & Size to Offset (px)", pal.text) {
                                 self.convert_gui_scale_offset(false);
                             }
-                            if ui.small_button("Z-").on_hover_text("Send Backward (ZIndex -1)").clicked() {
+                            if icon_btn(ui, "stack-backward", "Send Backward (ZIndex -1)", pal.text) {
                                 self.bump_gui_zindex(-1);
                             }
-                            if ui.small_button("Z+").on_hover_text("Bring Forward (ZIndex +1)").clicked() {
+                            if icon_btn(ui, "stack-forward", "Bring Forward (ZIndex +1)", pal.text) {
                                 self.bump_gui_zindex(1);
                             }
-                            if ui.small_button("Center").on_hover_text("Center in Parent").clicked() {
+                            if icon_btn(ui, "align-box-center-middle", "Center in Parent", pal.text) {
                                 self.center_gui_in_parent();
                             }
-                            if ui.small_button("Fill").on_hover_text("Fill Parent").clicked() {
+                            if icon_btn(ui, "arrows-maximize", "Fill Parent", pal.text) {
                                 self.fill_gui_parent();
                             }
-                            if ui.small_button("Dup").on_hover_text("Duplicate").clicked() {
+                            if icon_btn(ui, "copy", "Duplicate", pal.text) {
                                 self.duplicate();
                             }
-                            if ui.small_button("Del").on_hover_text("Delete").clicked() {
+                            if icon_btn(ui, "trash", "Delete", pal.text) {
                                 self.delete();
                             }
                         });
