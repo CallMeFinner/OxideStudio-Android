@@ -7022,9 +7022,14 @@ impl RustudioApp {
             std::mem::take(d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::new("rustudio_modal_direct_drag")))
         });
         self.ed.mobile_drag_rects.extend(modal_drag_rects);
-        self.ed.game.touch.zones.direct_drag.clear();
-        if !self.ed.game.play_game_input() {
-            self.ed.game.touch.zones.direct_drag.extend_from_slice(&self.ed.mobile_drag_rects);
+        if self.ed.game.play_game_input() {
+            self.ed.game.touch.zones.direct_drag.clear();
+        } else {
+            for &r in &self.ed.mobile_drag_rects {
+                if !self.ed.game.touch.zones.direct_drag.contains(&r) {
+                    self.ed.game.touch.zones.direct_drag.push(r);
+                }
+            }
         }
         self.reset_document_tabs();
         // Window > Explorer / Properties / Output / Avatar Settings toggles
@@ -7400,7 +7405,12 @@ impl RustudioApp {
             return;
         }
         let fps_cap = rustudio_core::rustudio_settings::fps_limit();
-        let has_input = ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) || ed.virtual_mouse.has_active_touch() || ed.game.touch.any();
+        let sep_dragged_now = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
+        let pointer_moved = ctx.input(|i| i.pointer.delta().length_sq() > 0.0);
+        let has_input = ctx.input(|i| {
+            let pointer_active = i.pointer.any_down() && (!sep_dragged_now || pointer_moved);
+            pointer_active || !i.keys_down.is_empty()
+        }) || ed.virtual_mouse.has_active_touch() || (ed.game.touch.any() && (!sep_dragged_now || pointer_moved));
         let high_priority_repaint = ed.drag.is_some()
             || ed.game.play.is_some()
             || ed.game.is_starting_play()

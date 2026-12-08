@@ -2462,9 +2462,13 @@ impl Game {
         self.pump_pending_terrain_chunks(ctx);
         self.sync_terrain_params();
         self.sync_terrain_grass();
-        // Decoration sways in Edit mode too, even when input is idle.
+        // Decoration sways in Edit mode too, even when input is idle (capped to 60 Hz in Edit).
         if !self.terrain_grass_built.is_empty() && (rustudio_core::rustudio_settings::performance_choice("idle") == 0 || self.is_playing()) {
-            ctx.request_repaint();
+            if self.is_playing() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
         }
     }
 
@@ -2556,10 +2560,6 @@ impl Game {
         }
         let desired_size = size.map(|n| (n as f32 * scale).round().max(1.0) as u32);
         let sep_dragged = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
-        let rect_unchanged = self.last_render_target[0] > 0
-            && self.last_render_target[1] > 0
-            && desired_size[0].abs_diff(self.last_render_target[0]) <= 2
-            && desired_size[1].abs_diff(self.last_render_target[1]) <= 2;
         size = if sep_dragged && self.last_render_target[0] > 0 && self.last_render_target[1] > 0 {
             self.last_render_target
         } else {
@@ -2567,16 +2567,18 @@ impl Game {
         };
         self.last_render_scale = scale;
         self.last_render_target = size;
-        // Only reuse the cached texture when viewport dimensions are unchanged (e.g., floating
-        // window drag over an intact 3D view). When a dock separator resizes the 3D viewport,
-        // keep the frozen render target (zero Vulkan reallocation) and re-render with the new
-        // `rrect` aspect ratio (matching v1.0.8: zero geometric stretching, aligned gizmos).
-        let cached_drag_tex = if sep_dragged && rect_unchanged && !self.is_playing() {
+        // Reuse the frozen 3D render target during active dock/window drags in Edit mode
+        // (zero 3D PBR re-render, zero Vulkan reallocation) and paint it at 1:1 aspect-preserving
+        // scale below so resizing is instantaneous AND never stretches.
+        let cached_drag_tex = if sep_dragged && !self.is_playing() {
             self.renderer.as_ref().and_then(|r| r.texture_id)
         } else {
             None
         };
         self.used_cached_drag_tex = cached_drag_tex.is_some();
+        if !self.used_cached_drag_tex {
+            self.last_viewport_size = [rect.width(), rect.height()];
+        }
         let vp_render = rustudio_core::bench::scope("vp_render");
         let tex = if let Some(cached) = cached_drag_tex {
             Some(cached)
@@ -2647,12 +2649,38 @@ impl Game {
         rustudio_engine::gui::share().scene = tex.map(|id| (id, rect));
         match tex {
             Some(id) => {
-                painter.image(
-                    id,
-                    rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                if self.used_cached_drag_tex
+                    && self.last_viewport_size[0] > 1.0
+                    && self.last_viewport_size[1] > 1.0
+                    && ((rect.width() - self.last_viewport_size[0]).abs() > 1.0
+                        || (rect.height() - self.last_viewport_size[1]).abs() > 1.0)
+                {
+                    let cw = self.last_viewport_size[0];
+                    let ch = self.last_viewport_size[1];
+                    let cached_rect = Rect::from_center_size(rect.center(), egui::vec2(cw, ch));
+                    let vis = cached_rect.intersect(rect);
+                    painter.rect_filled(rect, 0.0, theme::BG);
+                    if vis.is_positive() {
+                        let uv = Rect::from_min_max(
+                            Pos2::new(
+                                ((vis.min.x - cached_rect.min.x) / cw).clamp(0.0, 1.0),
+                                ((vis.min.y - cached_rect.min.y) / ch).clamp(0.0, 1.0),
+                            ),
+                            Pos2::new(
+                                ((vis.max.x - cached_rect.min.x) / cw).clamp(0.0, 1.0),
+                                ((vis.max.y - cached_rect.min.y) / ch).clamp(0.0, 1.0),
+                            ),
+                        );
+                        painter.image(id, vis, uv, Color32::WHITE);
+                    }
+                } else {
+                    painter.image(
+                        id,
+                        rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
                 self.viewport_drawn = true;
             }
             None => {
