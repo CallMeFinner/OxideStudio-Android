@@ -320,6 +320,7 @@ struct JointDragState {
     rig_r: Ref,
     motor: Ref,
     part1_name: String,
+    pivot_rot: Mat3,
     start_transform: Xform,
     current_transform: Xform,
 }
@@ -649,7 +650,8 @@ impl Editor {
                     .get(parts[0])
                     .map(|sp| sp.size * 0.5)
                     .unwrap_or(Vec3::splat(0.5));
-                return Some((pivot_pos, pivot_rot, half));
+                let axes = if self.game.local_space { pivot_rot } else { Mat3::IDENTITY };
+                return Some((pivot_pos, axes, half));
             }
         }
         if self.game.doc.selection.len() == 1 {
@@ -916,11 +918,16 @@ impl Editor {
             && matches!(handle.tool, Tool::Rotate | Tool::Move)
             && parts.len() == 1
         {
+            let pivot_rot = self
+                .active_rig_joint_pivot(parts[0].0)
+                .map(|(_, r)| r)
+                .unwrap_or(axes);
             self.begin_rig_joint_drag(parts[0].0)
                 .map(|(rig_r, motor, _part1, part1_name, start_transform)| JointDragState {
                     rig_r,
                     motor,
                     part1_name,
+                    pivot_rot,
                     start_transform,
                     current_transform: start_transform,
                 })
@@ -1036,15 +1043,7 @@ impl Editor {
         };
         drag.amount = wanted;
         if let Some(jd) = drag.joint_drag.clone() {
-            let e_axis = if h.tool == Tool::Rotate {
-                (drag.axes.transpose() * drag.world_axis).normalize_or(Vec3::Z)
-            } else {
-                match h.axis {
-                    0 => Vec3::X,
-                    1 => Vec3::Y,
-                    _ => Vec3::Z,
-                }
-            };
+            let e_axis = (jd.pivot_rot.transpose() * drag.world_axis).normalize_or(Vec3::Z);
             let new_xf = match h.tool {
                 Tool::Rotate => {
                     let r_local = Mat3::from_axis_angle(e_axis, wanted.to_radians());
@@ -1448,6 +1447,75 @@ impl Editor {
             || ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background)
     }
 
+    fn joystick_touch_blocked(
+        &self,
+        ctx: &egui::Context,
+        rect: Rect,
+        tid: egui::TouchId,
+        pos: Pos2,
+        modal_open: bool,
+        context_menu_open: bool,
+    ) -> bool {
+        if modal_open || context_menu_open || gui_drag_active() || self.drag.is_some() {
+            return true;
+        }
+        if self.game.touch.is_ui_touch(tid)
+            || self.is_on_viewport_overlay(ctx, pos)
+            || self.mobile_window_rects.iter().any(|r| r.contains(pos))
+            || self.mobile_drag_rects.iter().any(|r| r.contains(pos))
+        {
+            return true;
+        }
+        if self.ui.show_gui {
+            if self.gui_overlay_handle_at(rect, pos).is_some() {
+                return true;
+            }
+            let precise = gui_precise_pointer();
+            if self
+                .selected_gui_objects_oriented(rect)
+                .iter()
+                .any(|(_, ob)| gui_direct_drag_rect(*ob, rect, precise).contains(pos))
+            {
+                return true;
+            }
+            if self.plugin_ui.core_object_at(pos).is_some()
+                || self.plugin_ui.core_pointer_over_interactive_or_opaque(pos)
+            {
+                return true;
+            }
+        }
+        if !self.plugins.is_idle() && self.plugin_touch_hits_adornment_cached(rect, pos) {
+            return true;
+        }
+        rustudio_engine::gui::share().adorn_hot || {
+            let _ch = rustudio_engine::gui::share_channel(1);
+            rustudio_engine::gui::share().adorn_hot
+        }
+    }
+
+    fn has_core_world_gui_roots(&self) -> bool {
+        if self.game.is_playing() || !self.ui.show_gui {
+            return false;
+        }
+        let Some(core_gui) = self.game.doc.find_child(self.game.doc.dom.root_ref(), "CoreGui") else {
+            return false;
+        };
+        let mut stack = vec![core_gui];
+        while let Some(r) = stack.pop() {
+            if let Some(inst) = self.game.doc.dom.get_by_ref(r) {
+                if matches!(inst.class.as_str(), "BillboardGui" | "SurfaceGui") {
+                    let enabled = !matches!(self.game.doc.prop(r, "Enabled"), Some(Variant::Bool(false)));
+                    let always_on_top = matches!(self.game.doc.prop(r, "AlwaysOnTop"), Some(Variant::Bool(true)));
+                    if enabled && !always_on_top {
+                        return true;
+                    }
+                }
+                stack.extend_from_slice(inst.children());
+            }
+        }
+        false
+    }
+
     pub fn viewport_ui(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         // (a game TextBox typed into under the soft keyboard: the view slides up to show it)
@@ -1580,15 +1648,21 @@ impl Editor {
             ctx.request_repaint();
         }
         let joystick_zone = show_joystick.then(|| crate::editor_joystick::joystick_rect(rect, &joystick_cfg));
-        if driving || over_selector || modal_open {
+        let camera_joystick_zone = (show_joystick && joystick_cfg.camera_joystick_enabled)
+            .then(|| crate::editor_joystick::camera_joystick_rect(rect, &joystick_cfg))
+            .filter(|r| r.is_positive());
+        if driving || over_selector || modal_open || self.editor_joystick.show_customizer {
             self.editor_joystick.reset();
             self.touch_look.reset();
         } else {
-            // Safety guard: if Android lifted/cancelled the joystick finger outside our event
-            // stream, immediately reset so the knob can never get stuck or snapped.
             if let Some(active_id) = self.editor_joystick.active_touch() {
                 if !self.game.touch.is_touch_active(active_id) {
-                    self.editor_joystick.reset();
+                    self.editor_joystick.reset_move();
+                }
+            }
+            if let Some(cam_id) = self.editor_joystick.camera_active_touch() {
+                if !self.game.touch.is_touch_active(cam_id) {
+                    self.editor_joystick.reset_camera();
                 }
             }
             let touch_events: Vec<(egui::TouchId, egui::TouchPhase, Pos2)> = ctx.input(|i| {
@@ -1602,12 +1676,17 @@ impl Editor {
             });
             if show_joystick {
                 for (tid, phase, pos) in touch_events {
-                    // Always deliver Move/End/Cancel to the finger that ALREADY owns the joystick,
-                    // even if the thumb drifted onto a side/bottom panel or floating window.
-                    // Never skip joystick touches for ScreenGui elements or resize handles beneath it.
-                    let owns_joy = self.editor_joystick.active_touch() == Some(tid);
-                    let on_core_gui = self.ui.show_gui && self.plugin_ui.core_object_at(pos).is_some();
-                    if !owns_joy && (self.game.touch.is_ui_touch(tid) || self.is_on_viewport_overlay(&ctx, pos) || on_core_gui) {
+                    let owns_joy = self.editor_joystick.owns_touch(tid);
+                    if !owns_joy
+                        && self.joystick_touch_blocked(
+                            &ctx,
+                            rect,
+                            tid,
+                            pos,
+                            modal_open,
+                            context_menu_open,
+                        )
+                    {
                         continue;
                     }
                     let _ = self.editor_joystick.handle_touch(tid, phase, pos, rect, driving, &joystick_cfg);
@@ -1634,8 +1713,17 @@ impl Editor {
             ) {
                 ctx.request_repaint();
             }
+            if self.editor_joystick.apply_camera_joystick(
+                &mut self.game.cam,
+                dt,
+                driving,
+                &joystick_cfg,
+            ) {
+                ctx.request_repaint();
+            }
         }
         let joystick_or_look_busy = self.editor_joystick.is_active()
+            || self.editor_joystick.show_customizer
             || self.touch_look.is_rotating()
             || self.touch_look.take_consumed_tap();
 
@@ -1870,10 +1958,14 @@ impl Editor {
             let mut ui = Vec::with_capacity(
                 (if game { 8 } else { 0 })
                     + usize::from(joystick_zone.is_some())
+                    + usize::from(camera_joystick_zone.is_some())
                     + if driving { self.mobile_window_rects.len() } else { self.ui.collapsed_toolbar_rects.len() },
             );
             if let Some(jr) = joystick_zone {
                 ui.push(jr);
+            }
+            if let Some(cjr) = camera_joystick_zone {
+                ui.push(cjr);
             }
             ui.extend_from_slice(&self.mobile_window_rects);
             if !driving {
@@ -2004,10 +2096,16 @@ impl Editor {
             .as_ref()
             .is_some_and(|p| p.mode == rustudio_engine::runtime::RunMode::Play);
 
-        let pointer_on_joystick = pointer.is_some_and(|p| joystick_zone.is_some_and(|jr| jr.contains(p)));
+        let pointer_on_joystick = pointer.is_some_and(|p| {
+            joystick_zone.is_some_and(|jr| jr.contains(p))
+                || camera_joystick_zone.is_some_and(|cjr| cjr.contains(p))
+        });
         let press_started_on_joystick = ctx
             .input(|i| i.pointer.press_origin())
-            .is_some_and(|orig| joystick_zone.is_some_and(|jr| jr.contains(orig)));
+            .is_some_and(|orig| {
+                joystick_zone.is_some_and(|jr| jr.contains(orig))
+                    || camera_joystick_zone.is_some_and(|cjr| cjr.contains(orig))
+            });
         let sep_dragged = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
         let pointer_on_mobile_win = pointer.is_some_and(|p| self.mobile_window_rects.iter().any(|r| r.contains(p)));
         let pointer_on_overlay = pointer.is_some_and(|p| self.is_on_viewport_overlay(&ctx, p));
@@ -2067,7 +2165,7 @@ impl Editor {
         if self.game.renderer.as_ref().is_none_or(|r| r.caps().backend == egui_wgpu::wgpu::Backend::Vulkan) {
             crate::arm_3d_renderer_probe();
         }
-        let has_extra_batches = !self.plugin_ui.core_world_batches().is_empty();
+        let has_extra_batches = !self.plugin_ui.core_world_batches().is_empty() || self.has_core_world_gui_roots();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("rustudio_has_extra_world_batches"), has_extra_batches));
         self.game.draw_world(&ctx, &painter, rect, lines, &overlay, self.harness.run.started);
         if self.game.viewport_drawn {
@@ -2503,6 +2601,11 @@ impl Editor {
         // overlay, and drag hotkeys so StarterGui elements never paint over it.
         if !self.clean_view {
             self.editor_joystick.draw(&painter, rect, driving, &joystick_cfg);
+            if show_joystick && !driving {
+                let customizer_rects =
+                    self.editor_joystick.draw_customizer(&ctx, rect, &mut self.joystick_config);
+                self.game.touch.zones.ui.extend_from_slice(&customizer_rects);
+            }
         }
         // A Toolbox card dragged here: preview and drop (src/toolbox/glue.rs).
         if !self.game.is_playing()
