@@ -2302,10 +2302,15 @@ impl Game {
         };
         // Explicit generation-job diagnostics, matching the native injected
         // job boundary. These do not imply a public Terrain property route.
-        let length = std::env::var("RUSTUDIO_GRASS_JOB_LENGTH").ok()
-            .and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(length);
-        let density = std::env::var("RUSTUDIO_GRASS_JOB_DENSITY").ok()
-            .and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+        static GRASS_LEN: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+        let length = GRASS_LEN
+            .get_or_init(|| std::env::var("RUSTUDIO_GRASS_JOB_LENGTH").ok().and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()))
+            .unwrap_or(length);
+        static GRASS_DENSITY: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        let density = *GRASS_DENSITY.get_or_init(|| {
+            std::env::var("RUSTUDIO_GRASS_JOB_DENSITY").ok()
+                .and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0)
+        });
         let (Some(renderer), Some(rs)) = (self.renderer.as_mut(), self.render_state.as_ref())
         else {
             return;
@@ -2629,7 +2634,12 @@ impl Game {
                     lines: &lines,
                     sky: self.cam.ortho.is_none(),
                     water: rustudio_render::water::WaterLook {
-                        time: std::env::var("RUSTUDIO_CAPTURE_WATER_TIME").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rustudio_core::sim_clock::since(started).as_secs_f32()),
+                        time: {
+                            static WATER_TIME: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+                            WATER_TIME
+                                .get_or_init(|| std::env::var("RUSTUDIO_CAPTURE_WATER_TIME").ok().and_then(|s| s.parse().ok()))
+                                .unwrap_or_else(|| rustudio_core::sim_clock::since(started).as_secs_f32())
+                        },
                         ..self.water_waves
                     },
                     clouds: quality.is_none_or(|p| p.clouds())
@@ -2777,7 +2787,8 @@ impl Game {
             let Game { doc, cam, assets, play, gui, game_grab, fixed_dt, .. } = self;
             let mut emulator_bar_took = false;
             // (RUSTUDIO_NO_GUI hides every GUI, to tell GUI from 3D in tests.)
-            if std::env::var_os("RUSTUDIO_NO_GUI").is_none() && show_gui {
+            static NO_GUI: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if !*NO_GUI.get_or_init(|| std::env::var_os("RUSTUDIO_NO_GUI").is_some()) && show_gui {
                 let _g = rustudio_core::bench::scope("gui_draw");
                 gui.topbar_chat = Some(topbar_chat);
                 gui.topbar_inset = topbar_inset;
@@ -2923,7 +2934,8 @@ impl Game {
         // ParticleEmitters, Beams and Trails: triangles in the same pass, after
         // the GUIs (round 25).
         // (RUSTUDIO_NO_FX leaves them out, to measure their cost.)
-        if self.renderer.is_some() && std::env::var_os("RUSTUDIO_NO_FX").is_none() {
+        static NO_FX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if self.renderer.is_some() && !*NO_FX.get_or_init(|| std::env::var_os("RUSTUDIO_NO_FX").is_some()) {
             let quality = self.quality_profile();
             let doc_dir = self.doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
             let Game { doc, cam, scene, assets, play, fixed_dt, gui, effects, lighting, .. } = self;
@@ -3922,20 +3934,13 @@ impl Game {
 /// What the viewport last handed the renderer for each part.
 #[derive(Default)]
 pub struct DrawCache {
-    /// The part's CFrame when its draws were made (moves are applied relative to it).
-    pub xf: std::collections::HashMap<Ref, Xform>,
-    /// Parts with a mesh or texture still loading.
-    pub waiting: std::collections::HashSet<Ref>,
-    /// Per part: (loaded mesh, textured, decals, clothed) for the self-test.
-    flags: std::collections::HashMap<Ref, [u32; 4]>,
-    /// Parts drawn as one instance a restyle can patch: the factor from the
-    /// part's colour to the drawn one, and whether the drawn opacity is
-    /// forced (0 while a mesh is missing) rather than the part's.
-    style: std::collections::HashMap<Ref, ([f32; 3], bool)>,
-    /// Waiting parts held up only by these textures.
-    wait_tex: std::collections::HashMap<Ref, Vec<String>>,
+    pub xf: rustc_hash::FxHashMap<Ref, Xform>,
+    pub waiting: rustc_hash::FxHashSet<Ref>,
+    flags: rustc_hash::FxHashMap<Ref, [u32; 4]>,
+    style: rustc_hash::FxHashMap<Ref, ([f32; 3], bool)>,
+    wait_tex: rustc_hash::FxHashMap<Ref, Vec<String>>,
     totals: [usize; 4],
-    highlight_adornees: (u64, u64, std::collections::HashMap<Ref, Vec<Ref>>),
+    highlight_adornees: (u64, u64, rustc_hash::FxHashMap<Ref, Vec<Ref>>),
 }
 
 impl DrawCache {

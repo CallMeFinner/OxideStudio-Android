@@ -711,7 +711,7 @@ impl Walk<'_, '_> {
         // (what was read is kept for the GUI cache: gui_input.rs cache_marks)
         fn gui_children(d: &Document, parent: Ref, out: &mut Vec<Ref>, folders: &mut Vec<Ref>, gui: &mut Gui, by: Ref) {
             gui.walk_kids.push(parent);
-            for child in children(d, parent) {
+            for &child in children_slice(d, parent) {
                 gui.walk_reads.push((child, by));
                 match d.class_of(child).as_deref() {
                     Some("Folder") => {
@@ -745,17 +745,34 @@ impl Walk<'_, '_> {
         // UIGridStyleLayouts lay out only direct visible GuiObject children of
         // `parent` (not GuiObjects nested inside a Folder child, though those
         // are still rendered via `kids`).
-        let direct_kids: Vec<Ref> = children(d, parent)
-            .into_iter()
+        let raw_kids = children_slice(d, parent);
+        let mut list_layout = None;
+        let mut page_layout = None;
+        let mut grid_layout = None;
+        let mut table_layout = None;
+        for &c in raw_kids {
+            if let Some(cls) = d.class_of(c) {
+                match cls.as_str() {
+                    "UIListLayout" if list_layout.is_none() && boolp(d, c, "Enabled", true) => list_layout = Some(c),
+                    "UIPageLayout" if page_layout.is_none() && boolp(d, c, "Enabled", true) => page_layout = Some(c),
+                    "UIGridLayout" if grid_layout.is_none() && boolp(d, c, "Enabled", true) => grid_layout = Some(c),
+                    "UITableLayout" if table_layout.is_none() && boolp(d, c, "Enabled", true) => table_layout = Some(c),
+                    _ => {}
+                }
+            }
+        }
+        let active_lay = grid_layout.or(table_layout).or(page_layout).or(list_layout);
+        if self.table_cells.is_empty() && active_lay.is_none() {
+            return HashMap::new();
+        }
+        let direct_kids: Vec<Ref> = raw_kids
+            .iter()
+            .copied()
             .filter(|k| {
                 d.class_of(*k).is_some_and(|c| doc::is_a(&c, "GuiObject"))
                     && boolp(d, *k, "Visible", true)
             })
             .collect();
-        let list_layout = child_of_class(d, parent, "UIListLayout");
-        let page_layout = child_of_class(d, parent, "UIPageLayout");
-        let grid_layout = child_of_class(d, parent, "UIGridLayout");
-        let table_layout = child_of_class(d, parent, "UITableLayout");
         let mut placed: HashMap<Ref, Rect> = HashMap::new();
         let mut from_table = false;
         if !self.table_cells.is_empty() {
@@ -767,12 +784,11 @@ impl Walk<'_, '_> {
             }
         }
         if !from_table {
-        if let Some(lay) = grid_layout.or(table_layout).or(page_layout).or(list_layout) {
+        if let Some(lay) = active_lay {
             let mut order: Vec<Ref> = direct_kids;
-            // SortOrder: Name 0, Custom 1, LayoutOrder 2.
             let sort_order = enum_u32(d.prop(lay, "SortOrder")).unwrap_or(2);
             match sort_order {
-                0 => order.sort_by_key(|k| name_of(d, *k)),
+                0 => order.sort_by(|a, b| name_str(d, *a).cmp(name_str(d, *b))),
                 2 => order.sort_by_key(|k| num(d, *k, "LayoutOrder", 0.0) as i64),
                 _ => {}
             }

@@ -948,7 +948,8 @@ fn local_pbr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32,
         let _et2 = _et * _et;
         let edge = _et2 * _et2 * _et;
         let fresnel = vec3<f32>(edge) + f0 * (1.0 - edge);
-        let a = pow(rough, 4.0);
+        let _r2 = rough * rough;
+        let a = _r2 * _r2;
         let denominator = (nh * a - nh) * nh + 1.0;
         let distribution = (a + a*a) / (denominator*denominator * (lh*3.0+0.5) * (nh*0.75+0.25));
         result.diffuse += (vec3<f32>(kd) - fresnel * ss * kd) * radiance;
@@ -1177,13 +1178,13 @@ fn see_dec(e: vec3<f32>) -> vec3<f32> {
 /// w, alpha a; premultiplied, linear or (fs_part_enc) encoded. The encoded
 /// alpha marks the pixel covered (fs_see_decode), so never quite 0.
 fn see_out(c: vec3<f32>, w: f32, a: f32) -> vec4<f32> {
-    if (CUTOUT_OUT == 1u) {
+    if (SPEC_CUTOUT && CUTOUT_OUT == 1u) {
         if (a <= 0.004) {
             discard;
         }
         return vec4<f32>(c, a);
     }
-    if (CUTOUT_OUT == 2u) {
+    if (SPEC_CUTOUT && CUTOUT_OUT == 2u) {
         if (a < 0.5) {
             discard;
         }
@@ -1520,6 +1521,7 @@ const SPEC_TEXTURED: bool = true;
 const SPEC_SPECIAL_KINDS: bool = true;
 // SPEC_DEBUG_VIEWS false: the frame has no debug view (sky_rot.z <= 0.5).
 const SPEC_DEBUG_VIEWS: bool = true;
+const SPEC_CUTOUT: bool = true;
 
 fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     // RUSTUDIO_PROBE_FLAT: the raster alone (overdraw, depth, MSAA), with no
@@ -1542,7 +1544,8 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     let mdy = dpdy(muv);
     let wdx = dpdx(in.world);
     let wdy = dpdy(in.world);
-    var n = normalize(in.normal);
+    let geom_n_raw = normalize(in.normal);
+    var n = geom_n_raw;
     // Two-sided meshes: light the side that faces the camera, whatever the
     // triangle winding (imported meshes wind either way).
     if (dot(n, g.cam_pos.xyz - in.world) < 0.0) { n = -n; }
@@ -1855,7 +1858,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         // with opaque darkened diffuse at quality levels 1..=14).
         let l = normalize(g.sun_dir.xyz);
         let ndl = max(dot(n, l), 0.0);
-        let geom_n = normalize(in.normal);
+        let geom_n = geom_n_raw;
         var shadow = 1.0;
         if (ndl > 0.0) {
             shadow = sun_shadow(in.world, geom_n);
@@ -1869,7 +1872,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     } else {
         let l = normalize(g.sun_dir.xyz);
         let ndl = max(dot(n, l), 0.0);
-        let geom_n = normalize(in.normal);
+        let geom_n = geom_n_raw;
         var shadow = 1.0;
         if (ndl > 0.0) {
             shadow = sun_shadow(in.world, geom_n);
@@ -1915,7 +1918,8 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
             let _e2 = _e1 * _e1;
             let e = _e2 * _e2 * _e1;
             fs = vec3<f32>(e) + f0 * (1.0 - e);
-            let a = pow(rough, 4.0);
+            let _r2 = rough * rough;
+        let a = _r2 * _r2;
             let d = (nh * a - nh) * nh + 1.0;
             let dterm = (a + a * a) / (d * d * (lh * 3.0 + 0.5) * (nh * 0.75 + 0.25));
             // The Realistic pass applies cover² to the highlight after
@@ -3707,9 +3711,11 @@ fn fs_ssao(in: PostOut) -> @location(0) vec4<f32> {
         + fract(fract(dot(in.uv * 0.5, vec2<f32>(0.06711056, 0.00583715))) * 52.9829189) * 0.5;
     let radial = max(4.0 / max(dot(p,p), 1e-8), 21.0) * 0.125 * (2.0 / f32(SSAO_DOWN_STEP));
     var occlusion = 0.0;
+    let base_angle = (jitter - 0.25) * 1.57079632679;
+    var dir_v = vec2<f32>(cos(base_angle), sin(base_angle));
     for (var direction = 0u; direction < 4u; direction += 1u) {
-        let angle = (jitter - 0.25 + f32(direction)) * 1.57079632679;
-        let axis = vec2<f32>(cos(angle), sin(angle)) * texel;
+        let axis = dir_v * texel;
+        dir_v = vec2<f32>(-dir_v.y, dir_v.x);
         for (var step = 0u; step < SSAO_STEPS; step += 1u) {
             let radius = max((jitter - 0.25 + f32(step)) * radial * (7.0 / f32(SSAO_STEPS)), f32(min(step + 1u, 2u)));
             let uv = clamp(in.uv + axis * radius, texel * 0.5, vec2<f32>(1.0) - texel * 0.5);
@@ -3794,22 +3800,24 @@ fn fs_ssao_apply(in: PostOut) -> @location(0) vec4<f32> {
     let d = ssao_lin(raw);
     let o = 2.0 / full;
     let c = ssao_load(in.uv);
-    let n = array<vec4<f32>, 4>(
-        ssao_load(in.uv + vec2<f32>(o.x, 0.0)),
-        ssao_load(in.uv - vec2<f32>(o.x, 0.0)),
-        ssao_load(in.uv + vec2<f32>(0.0, o.y)),
-        ssao_load(in.uv - vec2<f32>(0.0, o.y)),
-    );
-    var m = 0.0;
-    var s = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let k = select(0.0, 1.0, abs(n[i].y - d) < SSAO_UPSAMPLE_DEPTH);
-        m += k;
-        s += n[i].x * k;
-    }
     var ao = c.x;
-    if (any(textureDimensions(ssao_in) != vec2<u32>(full)) && abs(c.y - d) * m > 0.00004) {
-        ao = s / m;
+    if (any(textureDimensions(ssao_in) != vec2<u32>(full)) && abs(c.y - d) > 0.00001) {
+        let n = array<vec4<f32>, 4>(
+            ssao_load(in.uv + vec2<f32>(o.x, 0.0)),
+            ssao_load(in.uv - vec2<f32>(o.x, 0.0)),
+            ssao_load(in.uv + vec2<f32>(0.0, o.y)),
+            ssao_load(in.uv - vec2<f32>(0.0, o.y)),
+        );
+        var m = 0.0;
+        var s = 0.0;
+        for (var i = 0; i < 4; i++) {
+            let k = select(0.0, 1.0, abs(n[i].y - d) < SSAO_UPSAMPLE_DEPTH);
+            m += k;
+            s += n[i].x * k;
+        }
+        if (abs(c.y - d) * m > 0.00004) {
+            ao = s / m;
+        }
     }
     if (all(textureDimensions(ssao_in) == vec2<u32>(full))) {
         // Native event498: blend linear AO with a four-texel gather mean.

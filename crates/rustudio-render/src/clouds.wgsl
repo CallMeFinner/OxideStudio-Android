@@ -224,7 +224,7 @@ fn fs_clouds_wind(in: ClOut) -> @location(0) vec4<f32> {
     var end_acc = 0.0;
     var done = false;
     for (var i = 0; i < steps; i++) {
-        let lod = lod0 + pow(ti, 3.0) * 2.631579e-5;
+        let lod = lod0 + (ti * ti * ti) * 2.631579e-5;
         let f = cl_field(p, lod);
         let s = (f.y * 50.0) * (cu.cdq.x - f.x);
         let inside = f.x < cu.cdq.x;
@@ -266,7 +266,7 @@ fn fs_clouds_wind(in: ClOut) -> @location(0) vec4<f32> {
         discard;
     }
     // Toward the horizon the clouds fade into the sky (FogParams.z per km²).
-    let fogf = pow(max(exp2((cu.fogp.z * 3.5714285) * (t0 * t0)), 1e-4), 0.125);
+    let fogf = exp2(max((cu.fogp.z * 3.5714285) * (t0 * t0), -13.287712) * 0.125);
     var sky: vec3<f32>;
     if (cu.fogp.w != 0.0) {
         sky = g.fog_color.rgb;

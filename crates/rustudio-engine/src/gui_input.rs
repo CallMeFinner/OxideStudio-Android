@@ -1698,14 +1698,7 @@ impl Gui {
         // Back to front: 3D GUIs (far first, AlwaysOnTop after), then ScreenGuis by DisplayOrder.
         if roots.len() > 1 {
             let _sort = rustudio_core::bench::scope("gui_z_sort");
-            let mut keys: Vec<(i64, f32, usize)> = roots
-                .iter()
-                .enumerate()
-                .map(|(i, r)| (r.order, r.dist, i))
-                .collect();
-            keys.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
-            let mut slots: Vec<Option<Root>> = roots.into_iter().map(Some).collect();
-            roots = keys.into_iter().map(|(_, _, i)| slots[i].take().unwrap()).collect();
+            roots.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| b.dist.total_cmp(&a.dist)));
         }
         drop(place);
 

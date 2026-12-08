@@ -784,11 +784,12 @@ fn rgba(c: [f32; 3], alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(to(c[0]), to(c[1]), to(c[2]), to(alpha))
 }
 
+fn children_slice(d: &Document, r: Ref) -> &[Ref] {
+    d.dom.get_by_ref(r).map(|i| i.children()).unwrap_or(&[])
+}
+
 fn children(d: &Document, r: Ref) -> Vec<Ref> {
-    d.dom
-        .get_by_ref(r)
-        .map(|i| i.children().to_vec())
-        .unwrap_or_default()
+    children_slice(d, r).to_vec()
 }
 
 /// The first enabled child of a class (UI modifiers).
@@ -797,11 +798,12 @@ fn child_of_class(d: &Document, r: Ref, class: &str) -> Option<Ref> {
         .find(|c| d.class_of(*c).is_some_and(|k| k == class) && boolp(d, *c, "Enabled", true))
 }
 
+fn name_str(d: &Document, r: Ref) -> &str {
+    d.dom.get_by_ref(r).map(|i| i.name.as_str()).unwrap_or("")
+}
+
 fn name_of(d: &Document, r: Ref) -> String {
-    d.dom
-        .get_by_ref(r)
-        .map(|i| i.name.clone())
-        .unwrap_or_default()
+    name_str(d, r).to_string()
 }
 
 /// Gradient colour and transparency at t (0..1) along a UIGradient.

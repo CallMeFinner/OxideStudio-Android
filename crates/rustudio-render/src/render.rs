@@ -2116,9 +2116,7 @@ impl MeshPool {
         // instead of tracking which ranges were written and clearing the
         // rest when a draw first reads the slab)
         let buf = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: true });
-            b.unmap();
-            b
+            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
         };
         let slab = std::sync::Arc::new(Slab {
             vbuf: buf("mesh slab vertices", SLAB_VERTEX_BYTES, wgpu::BufferUsages::VERTEX),
@@ -3454,7 +3452,7 @@ impl GlPipelineBuilder {
                 let shader = self.shader.as_ref().expect("shader built in step 0");
                 let see_pl = self.see_pl.as_ref().expect("see_pl built in step 0");
                 self.see_encode = Some(SeeThrough::make_pipe(
-                    device, shader, see_pl, self.ms(), "see-through encode", "fs_see_encode", false, see_format,
+                    device, shader, see_pl, self.ms(), "see-through encode", "fs_see_encode", true, see_format,
                 ));
             }
             S::SeeDecode => {
@@ -3685,7 +3683,9 @@ fn spec_mask(g: &Globals) -> u32 {
 fn spec_source(base: &str, textured: bool, special_kinds: bool, mask: Option<u32>) -> String {
     let mut s = base
         .replace("const SPEC_TEXTURED: bool = true;", &format!("const SPEC_TEXTURED: bool = {textured};"))
-        .replace("const SPEC_SPECIAL_KINDS: bool = true;", &format!("const SPEC_SPECIAL_KINDS: bool = {special_kinds};"));
+        .replace("const SPEC_SPECIAL_KINDS: bool = true;", &format!("const SPEC_SPECIAL_KINDS: bool = {special_kinds};"))
+        .replace("const SPEC_CUTOUT: bool = true;", "const SPEC_CUTOUT: bool = false;")
+        .replace("const SPEC_DEBUG_VIEWS: bool = true;", "const SPEC_DEBUG_VIEWS: bool = false;");
     if let Some(m) = mask {
         s = s
             .replace("const SPEC_GLOBALS: bool = false;", "const SPEC_GLOBALS: bool = true;")
@@ -7189,7 +7189,16 @@ impl Renderer {
         // Stable index sorts using reusable `scratch.sort_order` (in-place
         // cycle permutation preserves each scratch Vec's allocated capacity).
         let sort_order = &mut scratch.sort_order;
-        sort_stable_by_with_order(dyn_opaque, sort_order, |a, b| a.0.cmp(&b.0));
+        let cam = frame.cam_pos;
+        let dyn_bucket = |r: &InstanceRaw| -> u32 {
+            let dx = r.r0[3] - cam.x;
+            let dy = r.r1[3] - cam.y;
+            let dz = r.r2[3] - cam.z;
+            ((dx * dx + dy * dy + dz * dz).min(1.0e12) as u32) >> 10
+        };
+        sort_stable_by_with_order(dyn_opaque, sort_order, |a, b| {
+            (dyn_bucket(&a.1), a.0).cmp(&(dyn_bucket(&b.1), b.0))
+        });
         sort_stable_by_with_order(dyn_cutout, sort_order, |a, b| a.0.cmp(&b.0));
         sort_stable_by_with_order(dyn_decal, sort_order, |a, b| a.0.cmp(&b.0));
         // Glass samples the opaque scene and must precede other transparents.
@@ -8305,31 +8314,6 @@ impl Renderer {
         // The see-through encoding: the MSAA scene copied in (per sample),
         // then a pass drawing into it with the scene's depth.
         let see_begin = |encoder: &mut wgpu::CommandEncoder| {
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("see-through encode"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target.see,
-                        depth_slice: None,
-                        resolve_target: None,
-                        // Clear to transparent in on-chip tile memory (zero-bandwidth
-                        // on Mali/Adreno TBDR instead of full-screen DRAM LoadOp::Load).
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&viewport.see.encode);
-                pass.set_bind_group(0, &self.globals_bg, &[]);
-                pass.set_bind_group(1, &target.see_encode_bg, &[]);
-                for &[x, y, w, h] in see_rects {
-                    pass.set_scissor_rect(x, y, w, h);
-                    pass.draw(0..3, 0..1);
-                }
-            }
-            crate::gpu_timing::mark(encoder, "gpu: see-through encode (bounded)");
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("see-through"),
@@ -8337,11 +8321,11 @@ impl Renderer {
                         view: &target.see,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &target.depth,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        depth_ops: None,
                         stencil_ops: None,
                     }),
                     timestamp_writes: None,
@@ -8349,7 +8333,14 @@ impl Renderer {
                     multiview_mask: None,
                 })
                 .forget_lifetime();
+            pass.set_pipeline(&viewport.see.encode);
             pass.set_bind_group(0, &self.globals_bg, &[]);
+            pass.set_bind_group(1, &target.see_encode_bg, &[]);
+            for &[x, y, w, h] in see_rects {
+                pass.set_scissor_rect(x, y, w, h);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_scissor_rect(0, 0, target.size[0], target.size[1]);
             pass.set_bind_group(2, &target.glass_bg, &[]);
             pass
         };
