@@ -1672,8 +1672,17 @@ impl Editor {
         if matches!(fmt, "glb" | "gltf" | "obj" | "fbx" | "stl" | "ply" | "mesh" | "zip") {
             return true;
         }
-        // For extensionless XML Roblox files, treat as a model unless it declares Workspace.
-        if matches!(fmt, "rbxm" | "rbxmx") && !head.starts_with(b"<roblox!") {
+        if matches!(fmt, "rbxm" | "rbxmx") {
+            if head.starts_with(b"<roblox!") {
+                if let Ok(bytes) = std::fs::read(path) {
+                    if let Ok(dom) = Document::decode(&bytes) {
+                        return !dom.root().children().iter().any(|&r| {
+                            dom.get_by_ref(r).is_some_and(|i| i.class.as_str() == "Workspace")
+                        });
+                    }
+                }
+                return true;
+            }
             return !head.windows(17).any(|w| w == br#"class="Workspace""#);
         }
         false
