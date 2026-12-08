@@ -960,8 +960,8 @@ impl Game {
     pub fn use_gameplay_worker(&self) -> bool {
         static PLAY_WORKER_ENV: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         match PLAY_WORKER_ENV.get_or_init(|| std::env::var("RUSTUDIO_PLAY_WORKER").ok()).as_deref() {
-            Ok("0") => false,
-            Ok("1") => true,
+            Some("0") => false,
+            Some("1") => true,
             _ => self.fixed_dt.is_none(),
         }
     }
