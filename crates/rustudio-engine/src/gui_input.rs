@@ -97,6 +97,8 @@ pub(super) struct CacheWith {
     /// atlas from scratch (glyphs move) at the next frame.
     fonts: (usize, usize),
     ppp: f32,
+    pub(super) core_scale: f32,
+    pub(super) adorn_screen_rects: Vec<Rect>,
 }
 
 /// What a GUI root is drawn onto.
@@ -333,9 +335,7 @@ impl Gui {
                 for m in marks {
                     let doc::Mark::Tree(t) = m else { continue };
                     for r in d.subtree(t) {
-                        let adorn = d.dom.get_by_ref(r).is_some_and(|i| {
-                            doc::is_a(&i.class, "HandleAdornment") || doc::is_a(&i.class, "HandlesBase")
-                        });
+                        let adorn = d.dom.get_by_ref(r).is_some_and(|i| super::adorn::is_adornment(&i.class));
                         if adorn && ws.is_some_and(|w| d.is_ancestor(w, r)) {
                             self.adorn_roots.insert(r);
                         } else {
@@ -380,7 +380,7 @@ impl Gui {
                     Some(ws) => d
                         .dom
                         .descendants_of(ws)
-                        .filter(|i| doc::is_a(&i.class, "HandleAdornment") || doc::is_a(&i.class, "HandlesBase"))
+                        .filter(|i| super::adorn::is_adornment(&i.class))
                         .map(|i| i.referent())
                         .collect(),
                     None => HashSet::new(),
@@ -843,6 +843,8 @@ impl Gui {
             fill,
             fonts,
             ppp,
+            core_scale: self.cache_with.core_scale,
+            adorn_screen_rects: std::mem::take(&mut self.cache_with.adorn_screen_rects),
         };
         let was = std::mem::replace(&mut self.cache_with, now);
         if let Some(rs) = render_state {
@@ -1411,7 +1413,7 @@ impl Gui {
         self.fx_frame(inp.doc);
         if (inp.playing && inp.roots == Roots::View) || inp.roots == Roots::CoreGui {
             let _a = rustudio_core::bench::scope("gui_adorn");
-            self.draw_adornments(inp.doc, inp.cam, inp.rect, painter);
+            self.draw_adornments(ctx, inp.doc, inp.cam, inp.rect, inp.store, inp.doc_dir, painter);
         }
         if inp.roots == Roots::View && inp.playing {
             self.draw_messages(ctx, painter, inp.store, inp.doc, inp.rect);
@@ -1565,10 +1567,11 @@ impl Gui {
             }
         }
         match inp.roots {
-            Roots::View => {}
-            // A plugin's dock widget: its panel's content is the canvas, in
-            // widget pixels from the panel's top-left.
+            Roots::View => {
+                self.cache_with.core_scale = 1.0;
+            }
             Roots::Widget(w) => {
+                self.cache_with.core_scale = 1.0;
                 if d.exists(w) {
                     roots.push(Root {
                         on_top: true,
@@ -1588,12 +1591,13 @@ impl Gui {
             // in Folders) cover the whole view with no inset (F46: the
             // viewport's size, IgnoreGuiInset false).
             Roots::CoreGui => {
+                let core_scale = if cfg!(target_os = "android") && rect.width() < 768.0 && rect.width() > 0.0 {
+                    (rect.width() / 768.0).clamp(0.55, 1.0)
+                } else {
+                    1.0
+                };
+                self.cache_with.core_scale = core_scale;
                 if let Some(core) = d.find_child(root, "CoreGui") {
-                    let core_scale = if cfg!(target_os = "android") && rect.width() < 768.0 && rect.width() > 0.0 {
-                        (rect.width() / 768.0).clamp(0.55, 1.0)
-                    } else {
-                        1.0
-                    };
                     let core_canvas = [rect.width() / core_scale, rect.height() / core_scale];
                     let mut stack: Vec<Ref> = children(d, core);
                     stack.reverse();
@@ -2580,7 +2584,8 @@ impl Gui {
             return;
         };
         let inset = self.input_inset.unwrap_or(mech::GUI_TOP_INSET);
-        let (x, y) = (p.x - rect.left(), p.y - rect.top() - inset);
+        let scale = self.core_scale();
+        let (x, y) = ((p.x - rect.left()) / scale, (p.y - rect.top() - inset) / scale);
         if t.button {
             self.events.push(GuiEvent::Fire(t.r, "MouseButton1Up", vec![GuiArg::Num(x as f64), GuiArg::Num(y as f64)]));
         }
@@ -2602,7 +2607,8 @@ impl Gui {
     pub fn touch_input(&mut self, touches: &[GuiTouch], rect: Rect) -> Vec<TouchOut> {
         use crate::gui::{TouchFinger, TouchState};
         let inset = self.input_inset.unwrap_or(mech::GUI_TOP_INSET);
-        let gui_xy = |p: Pos2| (p.x - rect.left(), p.y - rect.top() - inset);
+        let scale = self.core_scale();
+        let gui_xy = |p: Pos2| ((p.x - rect.left()) / scale, (p.y - rect.top() - inset) / scale);
         let mut out = Vec::with_capacity(touches.len());
         for t in touches {
             let (x, y) = gui_xy(t.pos);
@@ -2923,6 +2929,25 @@ impl Gui {
         !self.touch_fingers.is_empty()
     }
 
+    pub fn core_scale(&self) -> f32 {
+        if self.cache_with.core_scale > 0.0 {
+            self.cache_with.core_scale
+        } else {
+            1.0
+        }
+    }
+
+    pub fn adornment_at(&self, p: Pos2, slop: f32) -> bool {
+        self.cache_with
+            .adorn_screen_rects
+            .iter()
+            .any(|r| r.expand(slop).contains(p))
+    }
+
+    pub fn adorn_screen_rects(&self) -> &[Rect] {
+        &self.cache_with.adorn_screen_rects
+    }
+
     pub fn input(&mut self, ctx: &egui::Context, resp: &egui::Response, rect: Rect) -> bool {
         let has_wheel_event = ctx.input(|i| {
             i.raw
@@ -2993,7 +3018,8 @@ impl Gui {
         // InputBegan, MouseButton1Click before MouseButton1Up, Activated's
         // click count is 0.
         let plugin = self.input_inset.is_some();
-        let gui_xy = |p: Pos2| (p.x - rect.left(), p.y - rect.top() - inset);
+        let scale = self.core_scale();
+        let gui_xy = |p: Pos2| ((p.x - rect.left()) / scale, (p.y - rect.top() - inset) / scale);
         let now: HashSet<Ref> = under.iter().map(|h| h.r).collect();
         let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         if let Some(p) = pointer {
@@ -3437,10 +3463,10 @@ impl Gui {
                 .find_map(|h| h.scrolling.then_some(h.r).or(h.scroll_ancestor))
             {
                 if point_delta != egui::Vec2::ZERO {
-                    self.events.push(GuiEvent::ScrollDrag(sf_r, [-point_delta.x, -point_delta.y]));
+                    self.events.push(GuiEvent::ScrollDrag(sf_r, [-point_delta.x / scale, -point_delta.y / scale]));
                 }
                 if notch_wheel != egui::Vec2::ZERO {
-                    self.events.push(GuiEvent::Scroll(sf_r, [-notch_wheel.x, -notch_wheel.y]));
+                    self.events.push(GuiEvent::Scroll(sf_r, [-notch_wheel.x / scale, -notch_wheel.y / scale]));
                 }
                 took = true;
                 self.last_wheel_sunk = true;
