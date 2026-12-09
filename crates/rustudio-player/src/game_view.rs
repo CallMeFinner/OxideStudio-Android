@@ -2479,7 +2479,8 @@ impl Game {
             let _s = rustudio_core::bench::scope("vp_sync_draws");
             self.sync_draws();
         }
-        if std::mem::take(&mut self.scene.terrain_dirty) {
+        if self.scene.terrain_dirty && self.renderer.is_some() && self.render_state.is_some() {
+            self.scene.terrain_dirty = false;
             self.sync_terrain();
         }
         self.pump_pending_terrain_chunks(ctx);
@@ -2640,15 +2641,35 @@ impl Game {
                 *NO_ENV_PROBE.get_or_init(|| std::env::var_os("RUSTUDIO_NO_ENV_PROBE").is_some())
             };
             let skip_probe_orbit = cfg!(target_os = "android") && self.look_grab.is_some();
-            let probe = (!is_powervr && !skip_probe_orbit && quality.is_none_or(|p| p.detail() >= 2.0) && globals.env_spec[2] > 0.5 && !no_env_probe).then(|| {
-                let _p = rustudio_core::bench::scope("env_probe");
+            let probe = if !is_powervr && !skip_probe_orbit && quality.is_none_or(|p| p.detail() >= 2.0) && globals.env_spec[2] > 0.5 && !no_env_probe {
                 let revision = self.renderer.as_ref().map_or(0, |r| r.static_gen());
                 let now = rustudio_core::sim_clock::since(started).as_secs_f64();
-                let dt = ctx.input(|i| i.unstable_dt);
-                let (doc, scene) = (&self.doc, &self.scene);
-                let ray = |o: Vec3, d: Vec3, len: f32| rustudio_engine::env_probe::world_ray(doc, scene, o, d, len);
-                self.env_probe.update(self.cam.pos, self.cam.forward(), dt, now, revision, &ray)
-            });
+                let should_run = if cfg!(target_os = "android") {
+                    use std::cell::Cell;
+                    thread_local! {
+                        static LAST_PROBE: Cell<(u64, f64, [f32; 3])> = const { Cell::new((u64::MAX, -1.0, [0.0; 3])) };
+                    }
+                    let (last_rev, last_t, last_pos) = LAST_PROBE.with(Cell::get);
+                    let moved_sq = (self.cam.pos - Vec3::from_array(last_pos)).length_squared();
+                    if last_rev != revision || moved_sq >= 4.0 || (now - last_t) >= 0.25 {
+                        LAST_PROBE.with(|c| c.set((revision, now, self.cam.pos.to_array())));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                };
+                should_run.then(|| {
+                    let _p = rustudio_core::bench::scope("env_probe");
+                    let dt = ctx.input(|i| i.unstable_dt);
+                    let (doc, scene) = (&self.doc, &self.scene);
+                    let ray = |o: Vec3, d: Vec3, len: f32| rustudio_engine::env_probe::world_ray(doc, scene, o, d, len);
+                    self.env_probe.update(self.cam.pos, self.cam.forward(), dt, now, revision, &ray)
+                })
+            } else {
+                None
+            };
             let has_extra_world_batches = ctx.data(|d| {
                 d.get_temp::<bool>(egui::Id::new("rustudio_has_extra_world_batches")).unwrap_or(false)
             });

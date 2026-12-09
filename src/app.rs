@@ -5754,23 +5754,7 @@ impl RustudioApp {
             let active_plugin_ui = ed.plugin_ui.has_open_animation_widget()
                 || ed.plugins.wants_active_frame();
             if active_plugin_ui {
-                let fps_cap = rustudio_core::rustudio_settings::fps_limit();
-                if cfg!(target_os = "android") {
-                    if let Some(cap) = fps_cap.filter(|&c| c > 0.0) {
-                        let period = std::time::Duration::from_secs_f32(1.0 / cap);
-                        let elapsed = frame_start.map(|s| s.elapsed()).unwrap_or_default();
-                        let remain = period.saturating_sub(elapsed);
-                        if remain.is_zero() {
-                            ctx.request_repaint();
-                        } else {
-                            ctx.request_repaint_after(remain);
-                        }
-                    } else {
-                        ctx.request_repaint();
-                    }
-                } else {
-                    ctx.request_repaint();
-                }
+                ctx.request_repaint();
             } else {
                 let wait = ed
                     .plugins
@@ -7515,23 +7499,8 @@ impl RustudioApp {
             || ed.plugin_ui.has_queued_input()
             || ed.plugin_bar.icons.busy();
         if high_priority_repaint {
-            #[cfg(target_os = "android")]
-            if let Some(cap) = fps_cap.filter(|&c| c > 0.0 && !has_input && ed.drag.is_none()) {
-                let period = std::time::Duration::from_secs_f32((1.0 / cap).clamp(0.001, 0.2));
-                let remaining = period.saturating_sub(frame_start.elapsed());
-                if remaining.is_zero() {
-                    ctx.request_repaint();
-                } else {
-                    ctx.request_repaint_after(remaining);
-                }
-            } else {
-                ctx.request_repaint();
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                let _ = fps_cap;
-                ctx.request_repaint();
-            }
+            let _ = fps_cap;
+            ctx.request_repaint();
         } else if ed.fps >= 0.5 {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
