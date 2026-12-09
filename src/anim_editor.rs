@@ -3712,7 +3712,15 @@ impl Editor {
                 .get(part_r)
                 .map(|sp| sp.xf)
                 .unwrap_or_else(|| part_cframe(&self.game.doc, part_r));
-            return Some((live_xf.pos, live_xf.rot));
+            let pivot_offset = match self.game.doc.prop(part_r, "PivotOffset") {
+                Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+                _ => Xform {
+                    pos: Vec3::ZERO,
+                    rot: Mat3::IDENTITY,
+                },
+            };
+            let pivot = rustudio_engine::ltypes::cf_mul(&live_xf, &pivot_offset);
+            return Some((pivot.pos, pivot.rot));
         }
         None
     }
@@ -3748,8 +3756,11 @@ impl Editor {
         }
     }
 
-    /// Begins a joint-space 3D gizmo drag on `part_r`, returning `(rig_r, motor, part1, part1_name, start_transform)`.
-    pub(crate) fn begin_rig_joint_drag(&mut self, part_r: Ref) -> Option<(Ref, Ref, Ref, String, Xform)> {
+    /// Begins a joint-space 3D gizmo drag on `part_r`, returning `(rig_r, motor, part1, part1_name, start_transform, part_frames)`.
+    pub(crate) fn begin_rig_joint_drag(
+        &mut self,
+        part_r: Ref,
+    ) -> Option<(Ref, Ref, Ref, String, Xform, Option<(Xform, Xform)>)> {
         self.ui.anim.ik_last_solved.clear();
         self.ui.anim.ik_drag_anchor = None;
         if let Some((rig_r, j)) = self.active_rig_joint_for_part(part_r) {
@@ -3794,7 +3805,7 @@ impl Editor {
                 self.ui.anim.ik_drag_anchor =
                     Some((j.motor, p0_c0, p1_xf.pos, start_transform, base_transforms));
             }
-            return Some((rig_r, j.motor, j.part1, p1_name, start_transform));
+            return Some((rig_r, j.motor, j.part1, p1_name, start_transform, None));
         }
         if !self.ui.anim.anim_open || !self.is_active_rig_part(part_r) {
             return None;
@@ -3818,7 +3829,7 @@ impl Editor {
         let cur_xf = part_cframe(&self.game.doc, part_r);
         let start_transform =
             rustudio_engine::ltypes::cf_mul(&rustudio_engine::ltypes::cf_inv(&rest_xf), &cur_xf);
-        Some((rig_r, part_r, part_r, p1_name, start_transform))
+        Some((rig_r, part_r, part_r, p1_name, start_transform, Some((rest_xf, cur_xf))))
     }
 
     /// Updates `Motor6D.Transform` live during a 3D gizmo drag and propagates FK to all child limbs.
@@ -11638,5 +11649,119 @@ mod tests {
         let joints_after = ed.anim_cached_joints(rig);
         assert!(!joints_after.iter().any(|info| info.part1 == sword));
         assert_eq!(ed.game.doc.dom.get_by_ref(sword).unwrap().parent(), ws);
+    }
+
+    #[test]
+    fn animated_part_and_motor_pivots_follow_moved_part() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::RustudioApp::new_in(
+            &ctx,
+            None,
+            None,
+            None,
+            crate::app::Harness::interactive(),
+            false,
+        );
+        let ed = &mut app.ed;
+        let ws = ed.game.doc.workspace().unwrap();
+
+        // 1. Standalone animated BasePart with a non-zero PivotOffset.
+        let part = ed.game.doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("AnimBox")
+                .with_property(
+                    "CFrame",
+                    Variant::CFrame(CFrame::new(
+                        rbx_dom_weak::types::Vector3::new(0.0, 2.0, 0.0),
+                        rbx_dom_weak::types::Matrix3::identity(),
+                    )),
+                )
+                .with_property(
+                    "PivotOffset",
+                    Variant::CFrame(CFrame::new(
+                        rbx_dom_weak::types::Vector3::new(0.0, -1.0, 0.0),
+                        rbx_dom_weak::types::Matrix3::identity(),
+                    )),
+                ),
+        );
+        ed.game.scene.sync(&mut ed.game.doc);
+        ed.ui.anim.anim_open = true;
+        ed.ui.anim.rig_ref = Some(part);
+        ed.ensure_pose_snapshot(part);
+
+        let (p0, _) = ed.active_rig_joint_pivot(part).expect("part pivot before move");
+        assert!((p0 - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-4, "p0={p0:?}");
+
+        ed.apply_live_joint_transform(
+            part,
+            part,
+            Xform {
+                pos: Vec3::new(5.0, 0.0, -3.0),
+                rot: Mat3::IDENTITY,
+            },
+        );
+        let (p1, _) = ed.active_rig_joint_pivot(part).expect("part pivot after move");
+        assert!((p1 - Vec3::new(5.0, 1.0, -3.0)).length() < 1e-4, "p1={p1:?}");
+
+        let (_, _, _, _, _, part_frames) = ed.begin_rig_joint_drag(part).expect("begin part drag");
+        let (rest_xf, start_world) = part_frames.expect("part_frames for is_part");
+        assert!((rest_xf.pos - Vec3::new(0.0, 2.0, 0.0)).length() < 1e-4);
+        assert!((start_world.pos - Vec3::new(5.0, 2.0, -3.0)).length() < 1e-4);
+
+        // 2. Rigged Motor6D limb: both active_rig_joint_pivot and rig_overlay_joint_pivot follow Transform.pos.
+        ed.stop_anim_preview();
+        let rig = ed.game.doc.insert(ws, InstanceBuilder::new("Model").with_name("PivotRig"));
+        ed.game.doc.insert(rig, InstanceBuilder::new("Humanoid"));
+        let hrp = ed.game.doc.insert(
+            rig,
+            InstanceBuilder::new("Part").with_name("HumanoidRootPart").with_property(
+                "CFrame",
+                Variant::CFrame(CFrame::new(
+                    rbx_dom_weak::types::Vector3::new(1.0, 3.0, 0.0),
+                    rbx_dom_weak::types::Matrix3::identity(),
+                )),
+            ),
+        );
+        let arm = ed.game.doc.insert(
+            rig,
+            InstanceBuilder::new("Part").with_name("RightArm").with_property(
+                "CFrame",
+                Variant::CFrame(CFrame::new(
+                    rbx_dom_weak::types::Vector3::new(2.0, 3.0, 0.0),
+                    rbx_dom_weak::types::Matrix3::identity(),
+                )),
+            ),
+        );
+        let c0 = Xform {
+            pos: Vec3::new(1.0, 0.5, 0.0),
+            rot: Mat3::IDENTITY,
+        };
+        let motor = ed.game.doc.insert(
+            hrp,
+            InstanceBuilder::new("Motor6D")
+                .with_name("RightShoulder")
+                .with_property("Part0", Variant::Ref(hrp))
+                .with_property("Part1", Variant::Ref(arm))
+                .with_property("C0", Variant::CFrame(c0.to_cframe())),
+        );
+        ed.game.scene.sync(&mut ed.game.doc);
+        ed.ui.anim.rig_ref = Some(rig);
+        ed.ensure_pose_snapshot(rig);
+
+        ed.apply_live_joint_transform(
+            rig,
+            motor,
+            Xform {
+                pos: Vec3::new(4.0, -1.0, 2.0),
+                rot: Mat3::IDENTITY,
+            },
+        );
+        let (mp, _) = ed.active_rig_joint_pivot(arm).expect("motor pivot after move");
+        let p0_xf = ed.game.scene.get(hrp).unwrap().xf;
+        let overlay_p = ed.rig_overlay_joint_pivot(motor, p0_xf, &c0);
+        let expected = Vec3::new(6.0, 2.5, 2.0);
+        assert!((mp - expected).length() < 1e-4, "mp={mp:?}");
+        assert!((overlay_p - expected).length() < 1e-4, "overlay_p={overlay_p:?}");
     }
 }

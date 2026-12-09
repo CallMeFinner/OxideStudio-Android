@@ -36,7 +36,7 @@ pub const MOBILE_FLY_SPEED_SCALE: f32 = 0.28;
 pub const CAMERA_JOYSTICK_BASE_RATE: f32 = 320.0;
 pub const MAX_LOOK_JUMP_PT: f32 = 160.0;
 pub const LOOK_DRAG_SLOP_PT: f32 = 3.0;
-pub const DYNAMIC_TRAIL_DOTS: usize = 5;
+pub const DYNAMIC_TRAIL_DOTS: usize = 6;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
@@ -164,11 +164,13 @@ pub struct EditorJoystick {
     active_touch: Option<TouchId>,
     pointer_active: bool,
     dynamic_origin: Option<Pos2>,
+    dynamic_thumb_pos: Option<Pos2>,
     raw_deflection: Vec2,
     velocity: Vec2,
     cam_active_touch: Option<TouchId>,
     cam_pointer_active: bool,
     cam_dynamic_origin: Option<Pos2>,
+    cam_dynamic_thumb_pos: Option<Pos2>,
     cam_raw_deflection: Vec2,
     cam_velocity: Vec2,
     hidden_fade: f32,
@@ -194,6 +196,7 @@ impl EditorJoystick {
         self.active_touch = None;
         self.pointer_active = false;
         self.dynamic_origin = None;
+        self.dynamic_thumb_pos = None;
         self.raw_deflection = Vec2::ZERO;
         self.velocity = Vec2::ZERO;
         self.cancel_hold();
@@ -203,6 +206,7 @@ impl EditorJoystick {
         self.cam_active_touch = None;
         self.cam_pointer_active = false;
         self.cam_dynamic_origin = None;
+        self.cam_dynamic_thumb_pos = None;
         self.cam_raw_deflection = Vec2::ZERO;
         self.cam_velocity = Vec2::ZERO;
     }
@@ -376,10 +380,31 @@ impl EditorJoystick {
         }
     }
 
+    fn clamped_dynamic_thumb(origin: Pos2, thumb: Pos2, radius: f32) -> Pos2 {
+        let max_visual_travel = (radius * 2.4).max(128.0);
+        let delta = thumb - origin;
+        let len = delta.length();
+        if len > max_visual_travel && len > 1e-4 {
+            origin + delta * (max_visual_travel / len)
+        } else {
+            thumb
+        }
+    }
+
     pub fn knob_center(&self, viewport_rect: Rect, config: &JoystickConfig) -> Pos2 {
         let base = Self::base_rect(viewport_rect, config);
         let center = Self::stick_origin(base, config.dynamic_mode, self.dynamic_origin);
-        let max_travel = base.width() * 0.5 * 0.72;
+        let radius = base.width() * 0.5;
+        if config.dynamic_mode {
+            if let Some(thumb) = self.dynamic_thumb_pos {
+                return Self::clamped_dynamic_thumb(center, thumb, radius);
+            }
+        }
+        let max_travel = if config.dynamic_mode {
+            (radius * 2.2).max(116.0)
+        } else {
+            radius * 0.72
+        };
         Pos2::new(
             center.x + self.raw_deflection.x * max_travel,
             center.y - self.raw_deflection.y * max_travel,
@@ -392,7 +417,17 @@ impl EditorJoystick {
             return Pos2::ZERO;
         }
         let center = Self::stick_origin(base, config.dynamic_mode, self.cam_dynamic_origin);
-        let max_travel = base.width() * 0.5 * 0.72;
+        let radius = base.width() * 0.5;
+        if config.dynamic_mode {
+            if let Some(thumb) = self.cam_dynamic_thumb_pos {
+                return Self::clamped_dynamic_thumb(center, thumb, radius);
+            }
+        }
+        let max_travel = if config.dynamic_mode {
+            (radius * 2.2).max(116.0)
+        } else {
+            radius * 0.72
+        };
         Pos2::new(
             center.x + self.cam_raw_deflection.x * max_travel,
             center.y - self.cam_raw_deflection.y * max_travel,
@@ -429,11 +464,13 @@ impl EditorJoystick {
 
     fn update_deflection_from_pos(&mut self, pos: Pos2, base: Rect, dynamic_mode: bool) {
         let origin = Self::stick_origin(base, dynamic_mode, self.dynamic_origin);
+        self.dynamic_thumb_pos = if dynamic_mode { Some(pos) } else { None };
         self.raw_deflection = Self::compute_deflection(pos, origin, base.width() * 0.5);
     }
 
     fn update_cam_deflection_from_pos(&mut self, pos: Pos2, base: Rect, dynamic_mode: bool) {
         let origin = Self::stick_origin(base, dynamic_mode, self.cam_dynamic_origin);
+        self.cam_dynamic_thumb_pos = if dynamic_mode { Some(pos) } else { None };
         self.cam_raw_deflection = Self::compute_deflection(pos, origin, base.width() * 0.5);
     }
 
@@ -740,29 +777,34 @@ impl EditorJoystick {
 
         if dynamic_mode {
             if active {
-                let end_r = (radius * 0.40).max(16.0);
+                // Match Roblox Player's DynamicThumbstick: compact dark slate disc under the thumb
+                // with up to 6 crisp, evenly spaced fading dots back toward the touch origin.
+                let end_r = (radius * 0.36).clamp(18.0, 26.0);
+                let dot_r = (end_r * 0.165).clamp(3.0, 4.2);
                 let delta = knob_pos - origin;
                 let dist = delta.length();
-                let start_pad = end_r + (radius * 0.14).max(7.0);
-                if dist > start_pad + 4.0 {
+                let start_pad = end_r + dot_r * 2.8;
+                let min_step = dot_r * 3.8;
+                if dist > start_pad {
                     let dir = -delta / dist;
                     let trail_len = dist - start_pad;
-                    for i in 0..DYNAMIC_TRAIL_DOTS {
-                        let frac = if DYNAMIC_TRAIL_DOTS > 1 {
-                            i as f32 / (DYNAMIC_TRAIL_DOTS as f32 - 1.0)
+                    let dot_count = ((trail_len / min_step).floor() as usize + 1)
+                        .clamp(1, DYNAMIC_TRAIL_DOTS);
+                    for i in 0..dot_count {
+                        let frac = if dot_count > 1 {
+                            i as f32 / (dot_count as f32 - 1.0)
                         } else {
                             0.0
                         };
                         let p = knob_pos + dir * (start_pad + trail_len * frac);
-                        let dot_r = (radius * (0.072 - 0.018 * frac)).clamp(2.4, 5.2);
-                        let dot_alpha = (0.64 - 0.42 * frac).clamp(0.16, 0.72);
+                        let dot_alpha = (0.78 - 0.56 * frac).clamp(0.20, 0.80);
                         painter.circle_filled(
                             p,
                             dot_r,
                             Color32::from_rgba_unmultiplied(
-                                218,
-                                222,
-                                230,
+                                216,
+                                220,
+                                226,
                                 (255.0 * dot_alpha * alpha).round().clamp(0.0, 255.0) as u8,
                             ),
                         );
@@ -773,31 +815,31 @@ impl EditorJoystick {
                     knob_pos,
                     end_r,
                     Color32::from_rgba_unmultiplied(
-                        38,
-                        41,
-                        46,
-                        (188.0 * alpha).round().clamp(0.0, 255.0) as u8,
+                        42,
+                        45,
+                        50,
+                        (190.0 * alpha).round().clamp(0.0, 255.0) as u8,
                     ),
                     Stroke::new(
-                        1.75,
+                        1.5,
                         Color32::from_rgba_unmultiplied(
-                            20,
                             22,
-                            26,
-                            (220.0 * alpha).round().clamp(0.0, 255.0) as u8,
+                            24,
+                            28,
+                            (225.0 * alpha).round().clamp(0.0, 255.0) as u8,
                         ),
                     ),
                 );
                 painter.circle_stroke(
                     knob_pos,
-                    (end_r - 2.0).max(2.0),
+                    (end_r - 1.5).max(2.0),
                     Stroke::new(
                         1.0,
                         Color32::from_rgba_unmultiplied(
-                            145,
-                            150,
-                            160,
-                            (72.0 * alpha).round().clamp(0.0, 255.0) as u8,
+                            170,
+                            175,
+                            185,
+                            (76.0 * alpha).round().clamp(0.0, 255.0) as u8,
                         ),
                     ),
                 );

@@ -323,6 +323,8 @@ struct JointDragState {
     pivot_rot: Mat3,
     start_transform: Xform,
     current_transform: Xform,
+    /// For standalone animated BasePart (`is_part`) drags: `(rest_xf, start_world_xf)`.
+    part_frames: Option<(Xform, Xform)>,
 }
 
 #[derive(Debug, Clone)]
@@ -923,13 +925,14 @@ impl Editor {
                 .map(|(_, r)| r)
                 .unwrap_or(axes);
             self.begin_rig_joint_drag(parts[0].0)
-                .map(|(rig_r, motor, _part1, part1_name, start_transform)| JointDragState {
+                .map(|(rig_r, motor, _part1, part1_name, start_transform, part_frames)| JointDragState {
                     rig_r,
                     motor,
                     part1_name,
                     pivot_rot,
                     start_transform,
                     current_transform: start_transform,
+                    part_frames,
                 })
         } else {
             None
@@ -1043,20 +1046,41 @@ impl Editor {
         };
         drag.amount = wanted;
         if let Some(jd) = drag.joint_drag.clone() {
-            let e_axis = (jd.pivot_rot.transpose() * drag.world_axis).normalize_or(Vec3::Z);
-            let new_xf = match h.tool {
-                Tool::Rotate => {
-                    let r_local = Mat3::from_axis_angle(e_axis, wanted.to_radians());
-                    Xform {
-                        pos: r_local * jd.start_transform.pos,
-                        rot: r_local * jd.start_transform.rot,
+            let new_xf = if let Some((rest_xf, start_world)) = jd.part_frames {
+                let new_world = match h.tool {
+                    Tool::Rotate => {
+                        let r_world = Mat3::from_axis_angle(drag.world_axis, wanted.to_radians());
+                        Xform {
+                            pos: drag.origin + r_world * (start_world.pos - drag.origin),
+                            rot: r_world * start_world.rot,
+                        }
                     }
+                    Tool::Move => Xform {
+                        pos: start_world.pos + drag.world_axis * (h.sign * wanted),
+                        rot: start_world.rot,
+                    },
+                    _ => start_world,
+                };
+                rustudio_engine::ltypes::cf_mul(
+                    &rustudio_engine::ltypes::cf_inv(&rest_xf),
+                    &new_world,
+                )
+            } else {
+                let e_axis = (jd.pivot_rot.transpose() * drag.world_axis).normalize_or(Vec3::Z);
+                match h.tool {
+                    Tool::Rotate => {
+                        let r_local = Mat3::from_axis_angle(e_axis, wanted.to_radians());
+                        Xform {
+                            pos: jd.start_transform.pos,
+                            rot: r_local * jd.start_transform.rot,
+                        }
+                    }
+                    Tool::Move => Xform {
+                        pos: jd.start_transform.pos + e_axis * (h.sign * wanted),
+                        rot: jd.start_transform.rot,
+                    },
+                    _ => jd.start_transform,
                 }
-                Tool::Move => Xform {
-                    pos: jd.start_transform.pos + e_axis * (h.sign * wanted),
-                    rot: jd.start_transform.rot,
-                },
-                _ => jd.start_transform,
             };
             drag.last_good = wanted;
             if let Some(jd_mut) = drag.joint_drag.as_mut() {
@@ -2868,10 +2892,10 @@ impl Editor {
         }
     }
 
-    fn cached_rig_overlay_joints(&self, rig_r: Ref) -> std::rc::Rc<Vec<(Ref, Ref, Vec3)>> {
+    fn cached_rig_overlay_joints(&self, rig_r: Ref) -> std::rc::Rc<Vec<(Ref, Ref, Ref, Xform)>> {
         thread_local! {
             static RIG_OVERLAY_CACHE: std::cell::RefCell<
-                Option<((u64, u64, Ref), std::rc::Rc<Vec<(Ref, Ref, Vec3)>>)>
+                Option<((u64, u64, Ref), std::rc::Rc<Vec<(Ref, Ref, Ref, Xform)>>)>
             > = const { std::cell::RefCell::new(None) };
         }
         let key = (self.game.doc.id, self.game.doc.tree_revision, rig_r);
@@ -2883,7 +2907,7 @@ impl Editor {
                 }
             }
             let rig = rustudio_engine::rig::Rig::read(&self.game.doc, rig_r);
-            let list: Vec<(Ref, Ref, Vec3)> = rig
+            let list: Vec<(Ref, Ref, Ref, Xform)> = rig
                 .joints
                 .iter()
                 .filter(|j| {
@@ -2892,12 +2916,27 @@ impl Editor {
                         .class_of(j.motor)
                         .is_some_and(|cl| matches!(cl.as_str(), "Motor6D" | "AnimationConstraint"))
                 })
-                .map(|j| (j.part0, j.part1, j.c0.pos))
+                .map(|j| (j.motor, j.part0, j.part1, j.c0))
                 .collect();
             let rc = std::rc::Rc::new(list);
             *borrow = Some((key, rc.clone()));
             rc
         })
+    }
+
+    /// World-space joint pivot for the skeleton overlay & picking (`Part0.CFrame * C0 * Transform.pos`),
+    /// matching `active_rig_joint_pivot` so the pivot marker moves when a limb is translated.
+    pub(crate) fn rig_overlay_joint_pivot(&self, motor: Ref, p0_xf: Xform, c0: &Xform) -> Vec3 {
+        let base_pivot = rustudio_engine::ltypes::cf_mul(&p0_xf, c0);
+        let tr_pos = match self.game.doc.prop(motor, "Transform") {
+            Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf).pos,
+            _ => Vec3::ZERO,
+        };
+        if tr_pos.length_squared() > 1e-8 {
+            base_pivot.apply(tr_pos)
+        } else {
+            base_pivot.pos
+        }
     }
 
     /// Picks the nearest active rig joint pivot marker within screen-space hit radius (returns `joint.part1`).
@@ -2915,11 +2954,11 @@ impl Editor {
         }
         let hit_r = if cfg!(target_os = "android") { 18.0 } else { 11.0 };
         let mut best: Option<(f32, Ref)> = None;
-        for &(part0, part1, c0_pos) in joints.iter() {
+        for &(motor, part0, part1, c0) in joints.iter() {
             let Some(p0) = self.game.scene.get(part0) else {
                 continue;
             };
-            let pivot = p0.xf.apply(c0_pos);
+            let pivot = self.rig_overlay_joint_pivot(motor, p0.xf, &c0);
             if let Some(sp) = self.game.cam.project(rect, pivot) {
                 let d = (sp - p).length();
                 if d <= hit_r && best.is_none_or(|(bd, _)| d < bd) {
@@ -2950,14 +2989,14 @@ impl Editor {
         let pivot_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(12, 20, 30, 220));
         let pivot_sel_stroke = Stroke::new(1.5, Color32::BLACK);
 
-        for &(part0, part1, c0_pos) in joints.iter() {
+        for &(motor, part0, part1, c0) in joints.iter() {
             let Some(p0) = self.game.scene.get(part0) else {
                 continue;
             };
             let Some(p1) = self.game.scene.get(part1) else {
                 continue;
             };
-            let pivot_w = p0.xf.apply(c0_pos);
+            let pivot_w = self.rig_overlay_joint_pivot(motor, p0.xf, &c0);
             let is_sel = self.game.doc.selection.contains(&part1)
                 || sel_joint_name.is_some_and(|n| {
                     self.game
