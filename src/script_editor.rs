@@ -3163,7 +3163,7 @@ impl Editor {
                             } else {
                                 pal.warning
                             };
-                            if !script_bps.contains(&d.line) {
+                            if !script_bps.contains_key(&d.line) {
                                 ui.painter().circle_filled(
                                     egui::pos2(rect.min.x + 8.0, cy),
                                     3.2,
