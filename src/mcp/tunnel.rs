@@ -404,10 +404,14 @@ fn run_relay_keeper(
                     next_retry = None;
                     backoff_idx = 0;
                 }
-                Err(_) => {
-                    let delay = Duration::from_secs(
-                        RELAY_BACKOFF_SECS[backoff_idx.min(RELAY_BACKOFF_SECS.len() - 1)],
-                    );
+                Err(err_msg) => {
+                    let delay = if err_msg.contains("quota") || err_msg.contains("max requests limit") {
+                        Duration::from_secs(300)
+                    } else {
+                        Duration::from_secs(
+                            RELAY_BACKOFF_SECS[backoff_idx.min(RELAY_BACKOFF_SECS.len() - 1)],
+                        )
+                    };
                     backoff_idx = (backoff_idx + 1).min(RELAY_BACKOFF_SECS.len() - 1);
                     next_retry = Some(Instant::now() + delay);
                 }
@@ -433,7 +437,7 @@ fn register_with_relay(cfg: &RelayConfig, mcp_url: &str) -> Result<(), String> {
         .http_status_as_error(false)
         .build()
         .into();
-    let resp = agent
+    let mut resp = agent
         .post(&endpoint)
         .header("Content-Type", "application/json")
         .send(body)
@@ -442,7 +446,25 @@ fn register_with_relay(cfg: &RelayConfig, mcp_url: &str) -> Result<(), String> {
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        Err(format!("Relay returned HTTP {status} ({endpoint})"))
+        let detail = resp
+            .body_mut()
+            .read_to_string()
+            .ok()
+            .and_then(|s| {
+                serde_json::from_str::<serde_json::Value>(&s)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                    .or_else(|| (!s.trim().is_empty()).then_some(s))
+            })
+            .unwrap_or_default();
+        if detail.contains("max requests limit exceeded") {
+            Err(format!("Relay server quota exceeded ({endpoint}). Use Direct Tunnel URL below."))
+        } else if !detail.is_empty() {
+            let short: String = detail.chars().take(160).collect();
+            Err(format!("Relay HTTP {status} ({endpoint}): {short}"))
+        } else {
+            Err(format!("Relay returned HTTP {status} ({endpoint})"))
+        }
     }
 }
 

@@ -1979,12 +1979,50 @@ impl Editor {
     }
 
     pub fn save_selection(&mut self) {
+        self.save_selection_as(false);
+    }
+
+    pub fn save_selection_as_lua(&mut self) {
+        self.save_selection_as(true);
+    }
+
+    fn save_selection_as(&mut self, prefer_lua: bool) {
         if self.game.doc.selection.is_empty() {
             self.warn("Select something to save as a model");
             return;
         }
         use crate::file_dialog::{Kind, Purpose};
-        let d = crate::file_dialog::Request::new().add_filter("Roblox model", &["rbxm", "rbxmx"]).set_file_name("model.rbxm");
+        let top = self.game.doc.top_level(&self.game.doc.selection);
+        let single_script = if top.len() == 1 {
+            self.game.doc.dom.get_by_ref(top[0]).and_then(|inst| {
+                matches!(inst.class.as_str(), "Script" | "LocalScript" | "ModuleScript")
+                    .then(|| inst.name.clone())
+            })
+        } else {
+            None
+        };
+        let d = if let Some(script_name) = single_script {
+            let safe_name: String = script_name
+                .chars()
+                .map(|c| if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' })
+                .collect();
+            let base = if safe_name.is_empty() { "script".to_string() } else { safe_name };
+            if prefer_lua {
+                crate::file_dialog::Request::new()
+                    .add_filter("Luau script", &["luau", "lua"])
+                    .add_filter("Roblox model", &["rbxm", "rbxmx"])
+                    .set_file_name(&format!("{base}.luau"))
+            } else {
+                crate::file_dialog::Request::new()
+                    .add_filter("Roblox model", &["rbxm", "rbxmx"])
+                    .add_filter("Luau script", &["luau", "lua"])
+                    .set_file_name(&format!("{base}.rbxm"))
+            }
+        } else {
+            crate::file_dialog::Request::new()
+                .add_filter("Roblox model", &["rbxm", "rbxmx"])
+                .set_file_name("model.rbxm")
+        };
         self.dialogs.start(Purpose::SaveSelection(self.game.doc.selection.clone()), d, Kind::SaveFile);
     }
 
