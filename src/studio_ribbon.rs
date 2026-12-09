@@ -400,6 +400,31 @@ impl Editor {
                         resp.on_hover_text("Server Authority is active for this playtest");
                     }
 
+                    let can_add = self.game.can_add_play_client();
+                    let add_label = if compact_sw { "+" } else { "+ Client" };
+                    let add_tip = if can_add {
+                        "Spawn an additional simulated local client (up to 4)"
+                    } else {
+                        "Maximum of 4 simulated local clients reached"
+                    };
+                    let add_resp = ui.add_enabled_ui(can_add, |ui| {
+                        draw_target_pill(ui, add_label, add_tip, false)
+                    }).inner;
+                    if can_add && add_resp.clicked() {
+                        let _ = self.add_play_client();
+                    }
+
+                    let split_label = if compact_sw { "Split" } else { "Split View" };
+                    let split_resp = draw_target_pill(
+                        ui,
+                        split_label,
+                        "Toggle Multi-Client Split View selector bar over the viewport",
+                        self.ui.multi_client_split_view,
+                    );
+                    if split_resp.clicked() {
+                        self.ui.multi_client_split_view = !self.ui.multi_client_split_view;
+                    }
+
                     if let Some(target) = picked_target {
                         self.show_play_target(target);
                     }

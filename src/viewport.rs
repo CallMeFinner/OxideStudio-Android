@@ -1466,6 +1466,7 @@ impl Editor {
     fn is_on_viewport_overlay(&self, ctx: &egui::Context, p: Pos2) -> bool {
         self.mobile_window_rects.iter().any(|r| r.contains(p))
             || self.ui.collapsed_toolbar_rects.iter().any(|r| r.contains(p))
+            || self.ui.multi_client_bar_rect.is_some_and(|r| r.contains(p))
             || self.game.touch.zones.virtual_mouse_pad.is_some_and(|r| r.contains(p))
             || self.game.touch.zones.virtual_mouse_pill.is_some_and(|r| r.contains(p))
             || ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background)
@@ -2647,11 +2648,224 @@ impl Editor {
         {
             self.toolbox_viewport_drop(ui, rect, &resp);
         }
+        // Multi-Client Split View selector bar over the viewport during Local Server / Play.
+        if self.game.is_playing() && !self.clean_view {
+            self.draw_multi_client_split_bar(&ctx, rect);
+        } else {
+            self.ui.multi_client_bar_rect = None;
+        }
         // A game put back here from a filled screen (app.rs play_full_button):
         // the button that fills the screen with it again.
         if self.game.is_playing() && self.ui.play_full && self.play_full_exit && !self.clean_view && self.play_full_button(ui, false) {
             self.play_full_exit = false;
             ctx.request_repaint();
+        }
+    }
+
+    /// Floating Multi-Client Split View / viewport focus selector bar for Local Server sessions.
+    /// Allows one-tap switching between Server View and Client 1..N (row or 2-column grid)
+    /// plus spawning additional local clients without duplicating full 3D render targets.
+    fn draw_multi_client_split_bar(&mut self, ctx: &egui::Context, rect: Rect) {
+        use rustudio_player::PlayViewTarget;
+        let is_play = self
+            .game
+            .play
+            .as_ref()
+            .is_some_and(|p| p.mode == rustudio_engine::runtime::RunMode::Play);
+        if !is_play || !self.ui.multi_client_split_view || rect.width() < 220.0 {
+            self.ui.multi_client_bar_rect = None;
+            return;
+        }
+
+        let pal = crate::studio_ui::theme::current();
+        let active_target = self
+            .game
+            .pending_play_view_target()
+            .or_else(|| self.game.play_view_target())
+            .unwrap_or(PlayViewTarget::Client(0));
+        let client_count = self.game.play_client_count().max(1);
+        let can_add = self.game.can_add_play_client();
+        let grid_layout = self.ui.multi_client_grid_layout;
+        let compact = rect.width() < 520.0 || cfg!(target_os = "android");
+        let tile_w = if compact { 88.0_f32 } else { 112.0_f32 };
+        let tile_h = if compact { 36.0_f32 } else { 40.0_f32 };
+
+        let mut targets: Vec<PlayViewTarget> = Vec::with_capacity(1 + client_count);
+        targets.push(PlayViewTarget::Server);
+        for idx in 0..client_count {
+            targets.push(PlayViewTarget::Client(idx));
+        }
+
+        let cols = if grid_layout { 2 } else { targets.len() };
+        let est_w = (cols as f32) * (tile_w + 6.0) + 16.0;
+        let bar_w = self
+            .ui
+            .multi_client_bar_rect
+            .map(|r| r.width())
+            .unwrap_or(est_w)
+            .min((rect.width() - 16.0).max(180.0));
+        let x = (rect.center().x - bar_w * 0.5)
+            .clamp(rect.min.x + 8.0, (rect.max.x - bar_w - 8.0).max(rect.min.x + 8.0));
+        let top_offset = if self.ui.play_full && !self.play_full_exit {
+            mech::GUI_TOP_INSET + 6.0
+        } else {
+            8.0
+        };
+        let y = rect.min.y + top_offset;
+
+        let mut picked_target: Option<PlayViewTarget> = None;
+        let mut add_clicked = false;
+        let mut toggle_grid = false;
+        let mut close_clicked = false;
+
+        let draw_tile = |ui: &mut egui::Ui, target: PlayViewTarget, selected: bool| -> egui::Response {
+            let (rect_t, resp) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click());
+            let bg = if selected {
+                pal.accent_soft
+            } else if resp.hovered() {
+                pal.card_hover
+            } else {
+                pal.card
+            };
+            let border = if selected { pal.accent } else { pal.border };
+            let border_w = if selected { 1.5 } else { 1.0 };
+            let p = ui.painter();
+            p.rect_filled(rect_t, 6.0, bg);
+            p.rect_stroke(rect_t, 6.0, Stroke::new(border_w, border), egui::StrokeKind::Inside);
+
+            let dot_col = match target {
+                PlayViewTarget::Server => {
+                    if selected { pal.accent } else { pal.text_dim }
+                }
+                PlayViewTarget::Client(_) => {
+                    if selected { pal.accent } else { pal.success }
+                }
+            };
+            let dot_pos = Pos2::new(rect_t.min.x + 10.0, rect_t.min.y + 12.0);
+            p.circle_filled(dot_pos, 3.5, dot_col);
+
+            let title = match target {
+                PlayViewTarget::Server => "Server".to_string(),
+                PlayViewTarget::Client(i) => format!("Client {}", i + 1),
+            };
+            let subtitle = match target {
+                PlayViewTarget::Server => {
+                    if selected { "Inspecting" } else { "Server view" }
+                }
+                PlayViewTarget::Client(_) => {
+                    if selected { "Controlling" } else { "Tap to focus" }
+                }
+            };
+            let title_fg = if selected { pal.text } else { pal.text_muted };
+            let title_galley = p.layout_no_wrap(title, egui::FontId::proportional(if compact { 11.0 } else { 11.5 }), title_fg);
+            p.galley(Pos2::new(rect_t.min.x + 19.0, rect_t.min.y + 5.0), title_galley, title_fg);
+
+            let sub_fg = if selected { pal.accent } else { pal.text_dim };
+            let sub_galley = p.layout_no_wrap(subtitle.to_owned(), egui::FontId::proportional(9.5), sub_fg);
+            p.galley(Pos2::new(rect_t.min.x + 19.0, rect_t.min.y + 20.0), sub_galley, sub_fg);
+
+            let tip = match target {
+                PlayViewTarget::Server => "Switch viewport & Explorer to Local Server".to_string(),
+                PlayViewTarget::Client(i) => format!("Focus Client {} character & camera", i + 1),
+            };
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+        };
+
+        let area_resp = egui::Area::new(egui::Id::new("multi_client_split_bar"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(Pos2::new(x, y))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(pal.panel.r(), pal.panel.g(), pal.panel.b(), 238))
+                    .stroke(Stroke::new(1.0, pal.border_strong))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                let header = if client_count == 1 {
+                                    "Local Server · 1 Client".to_string()
+                                } else {
+                                    format!("Local Server · {client_count} Clients")
+                                };
+                                ui.label(
+                                    egui::RichText::new(header)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(pal.text),
+                                );
+                                ui.add_space(6.0);
+                                let layout_lbl = if grid_layout { "Row" } else { "Grid" };
+                                if ui
+                                    .small_button(layout_lbl)
+                                    .on_hover_text("Toggle side-by-side row vs 2-column grid layout")
+                                    .clicked()
+                                {
+                                    toggle_grid = true;
+                                }
+                                let add_btn = ui
+                                    .add_enabled(can_add, egui::Button::new("+ Client").small())
+                                    .on_hover_text(if can_add {
+                                        "Spawn an additional simulated local client (up to 4)"
+                                    } else {
+                                        "Maximum of 4 simulated local clients reached"
+                                    });
+                                if can_add && add_btn.clicked() {
+                                    add_clicked = true;
+                                }
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Hide Multi-Client Split View bar")
+                                    .clicked()
+                                {
+                                    close_clicked = true;
+                                }
+                            });
+                            ui.add_space(4.0);
+                            if grid_layout {
+                                for row in targets.chunks(2) {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        for &target in row {
+                                            if draw_tile(ui, target, active_target == target).clicked() {
+                                                picked_target = Some(target);
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                }
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for &target in &targets {
+                                        if draw_tile(ui, target, active_target == target).clicked() {
+                                            picked_target = Some(target);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    });
+            });
+
+        let bar_rect = area_resp.response.rect;
+        self.ui.multi_client_bar_rect = Some(bar_rect);
+        self.game.touch.zones.ui.push(bar_rect);
+
+        if toggle_grid {
+            self.ui.multi_client_grid_layout = !self.ui.multi_client_grid_layout;
+        }
+        if close_clicked {
+            self.ui.multi_client_split_view = false;
+            self.ui.multi_client_bar_rect = None;
+        }
+        if add_clicked {
+            let _ = self.add_play_client();
+        }
+        if let Some(target) = picked_target {
+            if target != active_target {
+                self.show_play_target(target);
+            }
         }
     }
 

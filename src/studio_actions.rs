@@ -390,11 +390,16 @@ impl Editor {
             }
             "test" | "test_here" | "run" | "server_clients" => (!playing, None),
             "break_never" => (false, Some(true)),
-            "toggle_client_server" => (
+            "toggle_client_server" | "client_viewport" => (
                 self.game.play.as_ref().is_some_and(|p| p.mode == rustudio_engine::runtime::RunMode::Play),
                 None,
             ),
-            "stop" => (playing, None),
+            "server_viewport" => (
+                self.game.play.as_ref().is_some_and(|p| p.mode == rustudio_engine::runtime::RunMode::Play),
+                Some(self.game.play_view_target() == Some(rustudio_player::PlayViewTarget::Server)),
+            ),
+            "add_clients" => (self.game.can_add_play_client(), None),
+            "stop" | "end_session" | "exit_client" => (playing, None),
             "panel_properties" => (true, open("Properties")),
             "panel_explorer" => (true, open("Explorer")),
             "panel_output" => (true, open("Output")),
@@ -1177,7 +1182,19 @@ impl Editor {
                 };
                 self.show_play_side(side);
             }
-            "stop" => self.stop_play(),
+            "client_viewport" => self.show_play_side(rustudio_engine::runtime::Side::Client),
+            "server_viewport" => {
+                let next = if self.game.play_view_target() == Some(rustudio_player::PlayViewTarget::Server) {
+                    rustudio_engine::runtime::Side::Client
+                } else {
+                    rustudio_engine::runtime::Side::Server
+                };
+                self.show_play_side(next);
+            }
+            "add_clients" => {
+                let _ = self.add_play_client();
+            }
+            "stop" | "end_session" | "exit_client" => self.stop_play(),
             "panel_properties" => self.ui.panel_requests.push((Tab::Properties, None)),
             "panel_explorer" => self.ui.panel_requests.push((Tab::Explorer, None)),
             "panel_output" => self.ui.panel_requests.push((Tab::Output, None)),
@@ -1463,20 +1480,24 @@ impl Editor {
         match t {
             RunType::Test => {
                 self.game.play_here = None;
+                self.ui.multi_client_split_view = false;
                 self.start_play(RunMode::Play);
             }
             RunType::TestHere => {
                 // The character starts where the camera is (Studio's Test Here).
                 self.game.play_here = Some(self.game.cam.pos);
+                self.ui.multi_client_split_view = false;
                 self.start_play(RunMode::Play);
             }
             RunType::Run => {
                 self.game.play_here = None;
+                self.ui.multi_client_split_view = false;
                 self.start_play(RunMode::Run);
             }
             RunType::ServerClients => {
                 self.game.play_here = None;
                 let count = self.ui.server_client_count.clamp(1, 4);
+                self.ui.multi_client_split_view = count > 1;
                 self.start_play_with_clients(RunMode::Play, count);
             }
         }
