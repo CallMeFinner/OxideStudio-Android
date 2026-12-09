@@ -127,9 +127,6 @@ pub fn should_show_post_update_changelog(
 /// data from a previous installation (distinguishing an upgrade from `r4` vs. a
 /// brand-new fresh install).
 pub fn has_existing_user_data() -> bool {
-    if rustudio_core::rustudio_settings::discord_prompt_seen() {
-        return true;
-    }
     let cfg_dir = rustudio_core::paths::config().join("rustudio");
     cfg_dir.join("rustudio-settings.json").is_file()
         || cfg_dir.join("recent.txt").is_file()

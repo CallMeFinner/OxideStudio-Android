@@ -526,12 +526,15 @@ impl Editor {
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Relay not registered ({r_err}). Direct tunnel is still active below."
-                            ))
-                            .small()
-                            .color(t.warning),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "Relay not registered: {r_err}"
+                                ))
+                                .small()
+                                .color(t.warning),
+                            )
+                            .wrap(),
                         );
                     });
             }
@@ -629,12 +632,22 @@ impl Editor {
             // Optional direct tunnel fallback when tunnel is running.
             if let Some(pub_url) = &ts.public_url {
                 ui.add_space(8.0);
+                let relay_down = ts.relay_error.is_some();
                 egui::CollapsingHeader::new(
-                    RichText::new("Direct Tunnel URL (Fallback)")
-                        .small()
-                        .color(t.text_muted),
+                    RichText::new(if relay_down {
+                        "Direct Tunnel URL (Active Fallback)"
+                    } else {
+                        "Direct Tunnel URL (Fallback)"
+                    })
+                    .small()
+                    .color(if relay_down { t.warning } else { t.text_muted }),
                 )
-                .id_salt("mcp_direct_tunnel_fallback")
+                .id_salt(if relay_down {
+                    "mcp_direct_tunnel_fallback_active"
+                } else {
+                    "mcp_direct_tunnel_fallback"
+                })
+                .default_open(relay_down)
                 .show(ui, |ui| {
                     let tok = self.mcp.settings.token.as_str();
                     let combined = format!("URL: {pub_url}\nToken: {tok}");

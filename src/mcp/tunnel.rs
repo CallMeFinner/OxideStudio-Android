@@ -464,10 +464,17 @@ fn register_with_relay(cfg: &RelayConfig, mcp_url: &str) -> Result<(), String> {
                     .or_else(|| (!s.trim().is_empty()).then_some(s))
             })
             .unwrap_or_default();
-        if detail.contains("max requests limit exceeded") {
-            Err(format!("Relay server quota exceeded ({endpoint}). Use Direct Tunnel URL below."))
-        } else if !detail.is_empty() {
-            let short: String = detail.chars().take(160).collect();
+        let compact = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+        if status == 402
+            || compact.contains("DEPLOYMENT_DISABLED")
+            || compact.contains("max requests limit exceeded")
+        {
+            Err(
+                "Cloud relay temporarily unavailable (host quota reached). Use the Direct Tunnel URL below or set a custom Relay URL in Settings."
+                    .to_string(),
+            )
+        } else if !compact.is_empty() {
+            let short: String = compact.chars().take(160).collect();
             Err(format!("Relay HTTP {status} ({endpoint}): {short}"))
         } else {
             Err(format!("Relay returned HTTP {status} ({endpoint})"))

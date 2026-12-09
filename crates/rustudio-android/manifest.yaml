@@ -22,7 +22,7 @@ android:
       - name: android.permission.INTERNET
       # ConnectivityManager for "is the network up" before a 60 MB download.
       - name: android.permission.ACCESS_NETWORK_STATE
-      # 24/7 Discord Rich Presence background keepalive Foreground Service.
+      # Background Foreground Service for the MCP Studio Bridge.
       - name: android.permission.FOREGROUND_SERVICE
       - name: android.permission.FOREGROUND_SERVICE_DATA_SYNC
       - name: android.permission.POST_NOTIFICATIONS
@@ -161,26 +161,6 @@ android:
                   path_pattern: ".*\\.rbxmx"
                 - scheme: file
                   path_pattern: ".*\\..*\\.rbxmx"
-        # Discord Social SDK OAuth2 PKCE callback activity.
-        # Note: xbuild (e67b501) uses #[serde(deny_unknown_fields)] on
-        # AndroidManifest, Application, and Activity, so `queries`, `providers`,
-        # and per-activity `theme` are not accepted in manifest.yaml;
-        # .github/workflows/android-apk.yml patches `<queries>`
-        # (CustomTabsService, IDiscordRpcService, com.discord),
-        # `android:theme="@android:style/Theme.Translucent.NoTitleBar"`, and
-        # `<provider android:name="com.logosforgestudios.rustudio.RustudioDocumentsProvider">`
-        # (authority `com.logosforgestudios.rustudio.documents`, SAF storage roots),
-        # and `<service android:name="com.logosforgestudios.rustudio.DiscordPresenceService"
-        # android:exported="false" android:foregroundServiceType="dataSync" />`
-        # into the compiled AndroidManifest.xml during the universal-apk job.
-        - name: com.discord.socialsdk.AuthenticationActivity
-          exported: true
-          launch_mode: singleTask
-          intent_filters:
-            - actions: [android.intent.action.VIEW]
-              categories: [android.intent.category.DEFAULT, android.intent.category.BROWSABLE]
-              data:
-                - scheme: "discord-1576945794349662238"
   # api-dump.json ships in the APK's assets/ and is copied to the app's
   # files dir at first start (src/android/assets.rs), where
   # paths::resource finds it.

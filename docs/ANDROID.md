@@ -146,9 +146,6 @@ What differs from the 64-bit builds:
 - **No Turnip / PanVK.** The Mesa drivers and libadrenotools ship for
   arm64-v8a only (`src/android/turnip.rs` stops at `cfg!(not(target_arch =
   "aarch64"))`); a 32-bit device uses its own Vulkan or OpenGL ES driver.
-- **No Discord Social SDK library.** The private SDK has arm64-v8a and
-  x86_64 builds; on the 32-bit ABIs `libdiscord_partner_sdk.so` isn't
-  found and Rich Presence stays off (`discord_rpc.rs` logs it and goes on).
 - **Luau's userdata header.** `Udata` puts its data at offset 16 on
   arm64, x86_64 and armv7, but at 12 on i686 (a `double` inside a struct is
   4-aligned there). `ltypes.rs probe_cframe_header` reads the tag and length

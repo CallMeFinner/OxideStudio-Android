@@ -528,14 +528,6 @@ pub const OPTS: &[Opt] = &[
         ]),
     },
     Opt {
-        key: "discord_rpc",
-        cat: "Interface",
-        label: "Discord Rich Presence",
-        desc: "Show your active Rustudio project on Discord (RustudioAndroid - Place Name).",
-        env: "RUSTUDIO_DISCORD_RPC",
-        kind: OptKind::Bool,
-    },
-    Opt {
         key: "camera_sensitivity",
         cat: "Camera",
         label: "Camera sensitivity",
@@ -1731,92 +1723,6 @@ pub fn set_display_cutout_mode(id: &str) {
     set_choice("display_cutout_mode", id, "safe_pad");
 }
 
-pub fn discord_rpc_enabled() -> bool {
-    resolve_bool_opt(
-        env("RUSTUDIO_DISCORD_RPC").as_deref(),
-        saved("discord_rpc").as_ref(),
-        bool_default("discord_rpc"),
-    )
-}
-
-pub fn set_discord_rpc_enabled(on: bool) {
-    set_bool("discord_rpc", on);
-}
-
-pub fn discord_prompt_seen() -> bool {
-    resolve_bool_opt(
-        None,
-        saved("discord_prompt_seen").as_ref(),
-        bool_default("discord_prompt_seen"),
-    )
-}
-
-pub fn set_discord_prompt_seen(seen: bool) {
-    set_bool("discord_prompt_seen", seen);
-}
-
-/// Persisted Discord Social SDK OAuth2 tokens (`rustudio-settings.json`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DiscordTokens {
-    #[serde(default)]
-    pub discord_access_token: String,
-    #[serde(default)]
-    pub discord_refresh_token: String,
-    #[serde(default)]
-    pub discord_token_expires_at: u64,
-    #[serde(default)]
-    pub discord_username: String,
-}
-
-pub fn discord_tokens() -> DiscordTokens {
-    DiscordTokens {
-        discord_access_token: saved("discord_access_token")
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default(),
-        discord_refresh_token: saved("discord_refresh_token")
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default(),
-        discord_token_expires_at: saved("discord_token_expires_at")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0),
-        discord_username: saved("discord_username")
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default(),
-    }
-}
-
-pub fn set_discord_tokens(access_token: &str, refresh_token: &str, expires_at: u64) {
-    set(
-        "discord_access_token",
-        (!access_token.is_empty()).then(|| Value::String(access_token.to_owned())),
-    );
-    set(
-        "discord_refresh_token",
-        (!refresh_token.is_empty()).then(|| Value::String(refresh_token.to_owned())),
-    );
-    set(
-        "discord_token_expires_at",
-        (expires_at != 0).then(|| Value::from(expires_at)),
-    );
-    flush();
-}
-
-pub fn set_discord_username(username: &str) {
-    set(
-        "discord_username",
-        (!username.is_empty()).then(|| Value::String(username.to_owned())),
-    );
-    flush();
-}
-
-pub fn clear_discord_tokens() {
-    set("discord_access_token", None);
-    set("discord_refresh_token", None);
-    set("discord_token_expires_at", None);
-    set("discord_username", None);
-    flush();
-}
-
 pub fn view_distance_choice() -> &'static str {
     performance_value("view_distance")
 }
@@ -1977,7 +1883,6 @@ pub fn shown(o: &Opt) -> Shown {
         "virtual_mouse_opacity" => Shown::Int(virtual_mouse_opacity_pct()),
         "virtual_mouse_reset_layout" => Shown::Action,
         "display_cutout_mode" => Shown::Choice(performance_choice("display_cutout_mode")),
-        "discord_rpc" => Shown::Bool(discord_rpc_enabled()),
         "camera_sensitivity" => Shown::Float(camera_sensitivity()),
         "play_mouse_sensitivity" => Shown::Float(play_mouse_sensitivity()),
         "camera_invert_y" => Shown::Bool(camera_invert_y()),
@@ -2037,8 +1942,6 @@ pub fn bool_default(key: &str) -> bool {
         | "perf_overlay"
         | "virtual_mouse"
         | "virtual_mouse_natural_scroll"
-        | "discord_rpc"
-        | "discord_prompt_seen"
         | "camera_invert_y" => false,
         "debug_logging" => cfg!(target_os = "android"),
         "mobile_floating_windows" | "editor_joystick" => cfg!(target_os = "android"),
@@ -2513,36 +2416,6 @@ mod tests {
         set_virtual_mouse_enabled(false);
     }
 
-    #[test]
-    fn discord_tokens_round_trip_and_serde_defaults() {
-        clear_discord_tokens();
-
-        let empty = discord_tokens();
-        assert_eq!(empty, DiscordTokens::default());
-        assert!(empty.discord_access_token.is_empty());
-        assert!(empty.discord_refresh_token.is_empty());
-        assert_eq!(empty.discord_token_expires_at, 0);
-        assert!(empty.discord_username.is_empty());
-
-        set_discord_tokens("acc_123", "ref_456", 1_900_000_000);
-        set_discord_username("octocat");
-        let loaded = discord_tokens();
-        assert_eq!(loaded.discord_access_token, "acc_123");
-        assert_eq!(loaded.discord_refresh_token, "ref_456");
-        assert_eq!(loaded.discord_token_expires_at, 1_900_000_000);
-        assert_eq!(loaded.discord_username, "octocat");
-
-        set_discord_username("");
-        assert!(discord_tokens().discord_username.is_empty());
-
-        set_discord_username("octocat");
-        clear_discord_tokens();
-        assert_eq!(discord_tokens(), DiscordTokens::default());
-
-        // Verify serde defaults when fields are omitted from JSON.
-        let from_empty_json: DiscordTokens = serde_json::from_str("{}").unwrap();
-        assert_eq!(from_empty_json, DiscordTokens::default());
-    }
 
     #[test]
     fn harness_runs_never_load_the_saved_file() {
