@@ -3837,6 +3837,34 @@ impl Editor {
                     .with_property("Visible", true)
                     .with_property("Thickness", 1.0f32);
             }
+            "PointLight" => {
+                use rbx_dom_weak::types::Color3;
+                b = b
+                    .with_property("Enabled", true)
+                    .with_property("Brightness", 1.0f32)
+                    .with_property("Range", 16.0f32)
+                    .with_property("Color", Color3::new(1.0, 1.0, 1.0));
+            }
+            "SpotLight" => {
+                use rbx_dom_weak::types::{Color3, Enum};
+                b = b
+                    .with_property("Enabled", true)
+                    .with_property("Brightness", 1.0f32)
+                    .with_property("Range", 16.0f32)
+                    .with_property("Angle", 90.0f32)
+                    .with_property("Face", Enum::from_u32(5))
+                    .with_property("Color", Color3::new(1.0, 1.0, 1.0));
+            }
+            "SurfaceLight" => {
+                use rbx_dom_weak::types::{Color3, Enum};
+                b = b
+                    .with_property("Enabled", true)
+                    .with_property("Brightness", 1.0f32)
+                    .with_property("Range", 16.0f32)
+                    .with_property("Angle", 90.0f32)
+                    .with_property("Face", Enum::from_u32(5))
+                    .with_property("Color", Color3::new(1.0, 1.0, 1.0));
+            }
             _ => {}
         }
         let r = self.game.doc.insert(parent, b);

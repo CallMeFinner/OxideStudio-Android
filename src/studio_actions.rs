@@ -442,7 +442,8 @@ impl Editor {
             }
             "part" | "part_block" | "part_sphere" | "part_wedge" | "part_corner" | "part_cylinder" => (edit, None),
             "gui" | "script" => (edit, None),
-            "effect" | "color" | "texture_tool" => (edit && self.has_selected_parts(), None),
+            "effect" => (edit, None),
+            "color" | "texture_tool" => (edit && self.has_selected_parts(), None),
             "material" => {
                 if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::MaterialPicker) {
                     let (en, ck) = self.promoted_button_state("MaterialPicker");
@@ -1317,9 +1318,48 @@ impl Editor {
                     {
                         let target = self.ensure_gui_target();
                         self.insert_class(&class, target);
+                    } else if matches!(class.as_str(), "PointLight" | "SpotLight" | "SurfaceLight") {
+                        let mut targets: Vec<Ref> = self
+                            .game
+                            .doc
+                            .selection
+                            .iter()
+                            .copied()
+                            .filter(|&r| {
+                                self.game
+                                    .doc
+                                    .class_of(r)
+                                    .as_deref()
+                                    .is_some_and(|c| rustudio_core::doc::is_a(c, "BasePart") || c == "Attachment")
+                            })
+                            .collect();
+                        if targets.is_empty() {
+                            targets = self.selected_parts();
+                        }
+                        if targets.is_empty() {
+                            let parent = self.insert_parent();
+                            self.insert_class(&class, parent);
+                        } else {
+                            let mut inserted = Vec::with_capacity(targets.len());
+                            for p in targets {
+                                self.insert_class(&class, p);
+                                if let Some(&r) = self.game.doc.selection.first() {
+                                    inserted.push(r);
+                                }
+                            }
+                            if inserted.len() > 1 {
+                                self.select(inserted);
+                            }
+                        }
                     } else {
-                        for p in self.selected_parts() {
-                            self.insert_class(&class, p);
+                        let parts = self.selected_parts();
+                        if parts.is_empty() {
+                            let parent = self.insert_parent();
+                            self.insert_class(&class, parent);
+                        } else {
+                            for p in parts {
+                                self.insert_class(&class, p);
+                            }
                         }
                     }
                 }

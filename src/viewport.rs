@@ -2466,6 +2466,9 @@ impl Editor {
         if !self.clean_view {
             let _s = rustudio_core::bench::scope("vp_selection_outline");
             self.draw_selection(&painter, rect);
+            if !self.game.is_playing() {
+                self.draw_light_gizmos(&painter, rect);
+            }
         }
         // Studio's hover outline (DraggerService.HoverThickness); none while
         // dragging (only the Ready state renders hover).
@@ -3036,6 +3039,261 @@ impl Editor {
             self.draw_rig_skeleton_overlay(painter, rect);
         }
         self.draw_smart_bones_overlay(painter, rect);
+    }
+
+    /// Translucent 3D wireframe range/cone/frustum gizmos for selected lights
+    /// (or lights directly inside a selected BasePart / Attachment) in Edit mode.
+    fn draw_light_gizmos(&self, painter: &egui::Painter, rect: Rect) {
+        let doc = &self.game.doc;
+        if doc.selection.is_empty() {
+            return;
+        }
+        let mut lights: Vec<Ref> = Vec::new();
+        for &sel in &doc.selection {
+            let Some(inst) = doc.dom.get_by_ref(sel) else {
+                continue;
+            };
+            let cls = inst.class.as_str();
+            if matches!(cls, "PointLight" | "SpotLight" | "SurfaceLight") {
+                if !lights.contains(&sel) {
+                    lights.push(sel);
+                }
+            } else if rustudio_core::doc::is_a(cls, "BasePart") || cls == "Attachment" {
+                for &child in inst.children() {
+                    if let Some(cinst) = doc.dom.get_by_ref(child) {
+                        if matches!(
+                            cinst.class.as_str(),
+                            "PointLight" | "SpotLight" | "SurfaceLight"
+                        ) && !lights.contains(&child)
+                        {
+                            lights.push(child);
+                        }
+                    }
+                }
+            }
+        }
+        if lights.is_empty() {
+            return;
+        }
+
+        let vp = self.game.cam.view_proj(rect);
+        let clip_painter = painter.with_clip_rect(rect);
+        let draw_seg = |a: Vec3, b: Vec3, stroke: Stroke| {
+            let ca = vp * a.extend(1.0);
+            let cb = vp * b.extend(1.0);
+            const NEAR_W: f32 = 1e-3;
+            if ca.w <= NEAR_W && cb.w <= NEAR_W {
+                return;
+            }
+            let (ca, cb) = if ca.w <= NEAR_W {
+                let t = (NEAR_W - ca.w) / (cb.w - ca.w);
+                (ca + (cb - ca) * t, cb)
+            } else if cb.w <= NEAR_W {
+                let t = (NEAR_W - cb.w) / (ca.w - cb.w);
+                (ca, cb + (ca - cb) * t)
+            } else {
+                (ca, cb)
+            };
+            let na = ca.truncate() / ca.w;
+            let nb = cb.truncate() / cb.w;
+            let pa = Pos2::new(
+                rect.min.x + (na.x + 1.0) * 0.5 * rect.width(),
+                rect.min.y + (1.0 - na.y) * 0.5 * rect.height(),
+            );
+            let pb = Pos2::new(
+                rect.min.x + (nb.x + 1.0) * 0.5 * rect.width(),
+                rect.min.y + (1.0 - nb.y) * 0.5 * rect.height(),
+            );
+            clip_painter.line_segment([pa, pb], stroke);
+        };
+        let draw_circle =
+            |center: Vec3, axis_u: Vec3, axis_v: Vec3, radius: f32, steps: usize, stroke: Stroke| {
+                if radius <= 1e-4 || steps < 3 {
+                    return;
+                }
+                let mut prev = center + axis_u * radius;
+                for i in 1..=steps {
+                    let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                    let (sin_a, cos_a) = a.sin_cos();
+                    let cur = center + (axis_u * cos_a + axis_v * sin_a) * radius;
+                    draw_seg(prev, cur, stroke);
+                    prev = cur;
+                }
+            };
+        // Face (NormalId): Right 0, Top 1, Back 2, Left 3, Bottom 4, Front 5.
+        let face_frame = |fid: u32| -> (Vec3, Vec3, Vec3) {
+            let n = match fid {
+                0 => Vec3::X,
+                1 => Vec3::Y,
+                2 => Vec3::Z,
+                3 => -Vec3::X,
+                4 => -Vec3::Y,
+                _ => -Vec3::Z,
+            };
+            let (u, v) = match fid % 3 {
+                0 => (Vec3::Y, Vec3::Z),
+                1 => (Vec3::X, Vec3::Z),
+                _ => (Vec3::X, Vec3::Y),
+            };
+            (n, u, v)
+        };
+
+        for light_ref in lights {
+            let Some(light_inst) = doc.dom.get_by_ref(light_ref) else {
+                continue;
+            };
+            let class = light_inst.class.as_str();
+            let host = light_inst.parent();
+            let Some(hclass) = doc.class_of(host) else {
+                continue;
+            };
+            let (pos, rot, size) = if rustudio_core::doc::is_a(&hclass, "BasePart") {
+                let Some(xf) = rustudio_core::doc::xform_of(doc, host) else {
+                    continue;
+                };
+                (
+                    xf.pos,
+                    xf.rot,
+                    rustudio_core::doc::vec3_of(doc.prop(host, "Size")).unwrap_or(Vec3::ONE),
+                )
+            } else if rustudio_core::doc::is_a(&hclass, "Attachment") {
+                let Some(xf) = rustudio_core::attachment::world(doc, host, true) else {
+                    continue;
+                };
+                (xf.pos, xf.rot, Vec3::ZERO)
+            } else {
+                continue;
+            };
+
+            let enabled = match doc.prop(light_ref, "Enabled") {
+                Some(Variant::Bool(b)) => b,
+                _ => true,
+            };
+            let default_range = if matches!(class, "SpotLight" | "SurfaceLight") {
+                16.0
+            } else {
+                8.0
+            };
+            let range = rustudio_core::doc::f32_of(doc.prop(light_ref, "Range"))
+                .unwrap_or(default_range)
+                .clamp(0.0, mech::LIGHT_MAX_RANGE);
+            if range <= 1e-3 {
+                continue;
+            }
+            let mut rgb = match doc.prop(light_ref, "Color") {
+                Some(Variant::Color3uint8(c)) => [c.r, c.g, c.b],
+                Some(Variant::Color3(c)) => [
+                    (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                ],
+                _ => [255, 255, 255],
+            };
+            if rgb[0] < 12 && rgb[1] < 12 && rgb[2] < 12 {
+                rgb = [140, 140, 140];
+            }
+            let main_alpha = if enabled { 185 } else { 75 };
+            let sub_alpha = if enabled { 115 } else { 45 };
+            let dot_alpha = if enabled { 225 } else { 95 };
+            let main_stroke = Stroke::new(
+                1.5,
+                Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], main_alpha),
+            );
+            let sub_stroke = Stroke::new(
+                1.1,
+                Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], sub_alpha),
+            );
+            let dot_color = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], dot_alpha);
+
+            match class {
+                "PointLight" => {
+                    let ax = (rot * Vec3::X).normalize_or_zero();
+                    let ay = (rot * Vec3::Y).normalize_or_zero();
+                    let az = (rot * Vec3::Z).normalize_or_zero();
+                    draw_circle(pos, ax, ay, range, 48, main_stroke);
+                    draw_circle(pos, ax, az, range, 48, main_stroke);
+                    draw_circle(pos, ay, az, range, 48, main_stroke);
+                    if let Some(p) = self.game.cam.project(rect, pos) {
+                        clip_painter.circle_filled(p, 3.0, dot_color);
+                    }
+                }
+                "SpotLight" => {
+                    let fid = rustudio_core::doc::enum_u32(doc.prop(light_ref, "Face")).unwrap_or(5);
+                    let angle_deg = rustudio_core::doc::f32_of(doc.prop(light_ref, "Angle"))
+                        .unwrap_or(90.0)
+                        .clamp(0.0, mech::LIGHT_MAX_ANGLE);
+                    let half_rad = (angle_deg * 0.5).to_radians();
+                    let (n, u, v) = face_frame(fid);
+                    let dir = (rot * n).normalize_or_zero();
+                    let wu = (rot * u).normalize_or_zero();
+                    let wv = (rot * v).normalize_or_zero();
+                    let cap_dist = range * half_rad.cos();
+                    let cap_radius = range * half_rad.sin();
+                    let cap_center = pos + dir * cap_dist;
+
+                    draw_circle(cap_center, wu, wv, cap_radius, 48, main_stroke);
+                    if cap_radius > 1e-4 {
+                        for i in 0..8 {
+                            let a = (i as f32 / 8.0) * std::f32::consts::TAU;
+                            let (sin_a, cos_a) = a.sin_cos();
+                            let rim = cap_center + (wu * cos_a + wv * sin_a) * cap_radius;
+                            let stroke = if i % 2 == 0 { main_stroke } else { sub_stroke };
+                            draw_seg(pos, rim, stroke);
+                        }
+                    }
+                    draw_seg(pos, pos + dir * range, sub_stroke);
+                    if let Some(p) = self.game.cam.project(rect, pos) {
+                        clip_painter.circle_filled(p, 3.0, dot_color);
+                    }
+                }
+                "SurfaceLight" => {
+                    let fid = rustudio_core::doc::enum_u32(doc.prop(light_ref, "Face")).unwrap_or(5);
+                    let angle_deg = rustudio_core::doc::f32_of(doc.prop(light_ref, "Angle"))
+                        .unwrap_or(90.0)
+                        .clamp(0.0, mech::LIGHT_MAX_ANGLE);
+                    let half_rad = (angle_deg * 0.5).to_radians();
+                    let (n, u, v) = face_frame(fid);
+                    let dir = (rot * n).normalize_or_zero();
+                    let wu = (rot * u).normalize_or_zero();
+                    let wv = (rot * v).normalize_or_zero();
+                    let h = size * 0.5;
+                    let face_offset = (h * n.abs()).length();
+                    let face_center = pos + rot * (n * face_offset);
+                    let hu = (size.dot(u) * 0.5).max(0.0);
+                    let hv = (size.dot(v) * 0.5).max(0.0);
+
+                    let near_corners = [
+                        face_center + wu * hu + wv * hv,
+                        face_center - wu * hu + wv * hv,
+                        face_center - wu * hu - wv * hv,
+                        face_center + wu * hu - wv * hv,
+                    ];
+                    let forward_dist = range * half_rad.cos();
+                    let spread = range * half_rad.sin();
+                    let far_center = face_center + dir * forward_dist;
+                    let far_hu = hu + spread;
+                    let far_hv = hv + spread;
+                    let far_corners = [
+                        far_center + wu * far_hu + wv * far_hv,
+                        far_center - wu * far_hu + wv * far_hv,
+                        far_center - wu * far_hu - wv * far_hv,
+                        far_center + wu * far_hu - wv * far_hv,
+                    ];
+
+                    for i in 0..4 {
+                        let next = (i + 1) % 4;
+                        draw_seg(near_corners[i], near_corners[next], main_stroke);
+                        draw_seg(far_corners[i], far_corners[next], main_stroke);
+                        draw_seg(near_corners[i], far_corners[i], main_stroke);
+                    }
+                    draw_seg(face_center, face_center + dir * range, sub_stroke);
+                    if let Some(p) = self.game.cam.project(rect, face_center) {
+                        clip_painter.circle_filled(p, 3.0, dot_color);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Releasing the box keeps what it held (with Shift / Ctrl, added to
