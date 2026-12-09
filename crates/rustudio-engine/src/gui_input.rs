@@ -5182,7 +5182,7 @@ mod billboard_canvas_tests {
             ..Gui::default()
         };
         let output = || RootCache {
-            key: [24; 13],
+            key: [24; 14],
             shapes: Vec::new(),
             hits: Vec::new(),
             ui2d: (0, 0),
@@ -5193,11 +5193,11 @@ mod billboard_canvas_tests {
         gui.cache.insert(root, output());
         gui.root_boxes.insert(root, Vec::new());
         gui.cache_owned.insert(root, (vec![(label, label)], vec![root]));
-        gui.reuse_billboard_canvas(root, [36; 13]);
+        gui.reuse_billboard_canvas(root, [36; 14]);
         gui.cache.insert(other_root, output());
         gui.root_boxes.insert(other_root, Vec::new());
         gui.cache_owned.insert(other_root, (vec![(other_root, other_root)], vec![other_root]));
-        gui.reuse_billboard_canvas(other_root, [36; 13]);
+        gui.reuse_billboard_canvas(other_root, [36; 14]);
 
         gui.cache_marks(&d, &doc::Marks::Some(vec![
             doc::Mark::Prop(Ref::new(), rbx_dom_weak::ustr("CFrame")),
@@ -5221,8 +5221,8 @@ mod billboard_canvas_tests {
             vfs: Vec::new(), citems: Vec::new(), lhits: Vec::new(),
         };
         let mut gui = Gui::default();
-        let small_key = [24; 13];
-        let large_key = [36; 13];
+        let small_key = [24; 14];
+        let large_key = [36; 14];
         let small = GuiBox { size: [24.0, 24.0], ..GuiBox::default() };
         let large = GuiBox { size: [36.0, 36.0], ..GuiBox::default() };
         gui.cache.insert(root, make_output(small_key));

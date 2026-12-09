@@ -1698,18 +1698,27 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         if (mp1.y > 0.5) {
             // DefaultUnifiedDetiledFS: two copies of the maps, moved by
             // sin((3, 7) × i) for the noise level i and i + 1, mixed by its
-            // fraction (the uv's own gradients for both).
+            // fraction (the uv's own gradients for both). On mobile GPUs at low
+            // quality or beyond near range (>36 studs), collapse to a single
+            // rounded-level fetch to halve texture bandwidth.
             let k = detile_noise(muv * mp1.x) * DETILE_LEVELS;
-            let f = fract(k);
-            let i = floor(k);
-            let ua = muv + sin(vec2<f32>(3.0, 7.0) * i);
-            let ub = muv + sin(vec2<f32>(3.0, 7.0) * (i + 1.0));
-            a = mix(textureSampleGrad(mat_albedo, studs_sampler, ua, layer, mdx, mdy),
-                textureSampleGrad(mat_albedo, studs_sampler, ub, layer, mdx, mdy), f);
-            let sa = textureSampleGrad(mat_surface, studs_sampler, ua, layer, mdx, mdy);
-            let sb = textureSampleGrad(mat_surface, studs_sampler, ub, layer, mdx, mdy);
-            su = mix(sa, sb, f);
-            nm = mix(mat_normal(sa), mat_normal(sb), f);
+            if (MOBILE_FAST_DETILE && (lq || depth > 36.0)) {
+                let ua = muv + sin(vec2<f32>(3.0, 7.0) * round(k));
+                a = textureSampleGrad(mat_albedo, studs_sampler, ua, layer, mdx, mdy);
+                su = textureSampleGrad(mat_surface, studs_sampler, ua, layer, mdx, mdy);
+                nm = mat_normal(su);
+            } else {
+                let f = fract(k);
+                let i = floor(k);
+                let ua = muv + sin(vec2<f32>(3.0, 7.0) * i);
+                let ub = muv + sin(vec2<f32>(3.0, 7.0) * (i + 1.0));
+                a = mix(textureSampleGrad(mat_albedo, studs_sampler, ua, layer, mdx, mdy),
+                    textureSampleGrad(mat_albedo, studs_sampler, ub, layer, mdx, mdy), f);
+                let sa = textureSampleGrad(mat_surface, studs_sampler, ua, layer, mdx, mdy);
+                let sb = textureSampleGrad(mat_surface, studs_sampler, ub, layer, mdx, mdy);
+                su = mix(sa, sb, f);
+                nm = mix(mat_normal(sa), mat_normal(sb), f);
+            }
         } else if (shader_type == 6u) {
             // DefaultUnifiedWangFS: atlas coordinates, gradients of the
             // unsplit uv. Detail normal still uses the original tiled uv.
@@ -3671,7 +3680,6 @@ fn ssao_load(uv: vec2<f32>) -> vec4<f32> {
 }
 
 // Full → half resolution: the nearest of each 2×2.
-const SSAO_DOWN_STEP: i32 = 2;
 
 @fragment
 fn fs_ssao_down(in: PostOut) -> @location(0) vec4<f32> {
@@ -3693,8 +3701,6 @@ fn ssao_point(uv: vec2<f32>) -> vec3<f32> {
     return vec3<f32>((uv.x - 0.5) * d / g.ssao.x,
         (0.5 - uv.y) * d / g.ssao.y, -d);
 }
-const SSAO_STEPS: u32 = 7u;
-const SSAO_BLUR_RADIUS: i32 = 3;
 
 @fragment
 fn fs_ssao(in: PostOut) -> @location(0) vec4<f32> {

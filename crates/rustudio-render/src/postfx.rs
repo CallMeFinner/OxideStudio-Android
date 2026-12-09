@@ -202,9 +202,9 @@ pub fn studio_bloom_schedule(size: [u32; 2], bloom_size: f32, post_fx_tier: u8) 
         lod = lod.max(3.0);
         2
     } else if cfg!(target_os = "android") {
-        // Quarter-res bloom start on mobile: 4x fewer pixels and 2 fewer passes
-        // with virtually identical soft glow at high-DPI phone resolutions.
-        levels = levels.max(2);
+        // Quarter-res bloom start + capped 4-level pyramid on mobile: avoids
+        // deep TBDR pass switches while preserving soft glow on phone displays.
+        levels = levels.clamp(2, 4);
         1
     } else {
         0
@@ -1421,7 +1421,7 @@ impl PostFx {
             && !bypass
             && params.bloom_allowed
             && (!self.is_powervr || params.bloom_effect_enabled)
-            && params.bloom_intensity > 0.0001;
+            && params.bloom_intensity > if cfg!(target_os = "android") { 0.005 } else { 0.0001 };
         let sr_on = allow_expensive_fx
             && !bypass
             && !params.is_ortho

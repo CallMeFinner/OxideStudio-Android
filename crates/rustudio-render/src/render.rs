@@ -10565,7 +10565,7 @@ fn shader_source_all() -> String {
         m::LIGHTOCC_DENSITY,
         m::LIGHTOCC_START_VOXELS,
         m::LIGHTOCC_LIGHT_SKIP_VOXELS,
-        m::LIGHTOCC_MAX_STEPS,
+        if cfg!(target_os = "android") { 12.0_f32 } else { m::LIGHTOCC_MAX_STEPS },
         m::ATMOS_T_EPS,
         m::ATMOS_FOG_MIP,
         m::ATMOS_ENV_CUBE_LEVELS,
@@ -10592,7 +10592,7 @@ fn shader_source_all() -> String {
         m::EVSM_BLEED_CUT,
         m::LSHADOW_ATLAS / m::LSHADOW_FACE,
         m::LSHADOW_FACE as f32 / m::LSHADOW_ATLAS as f32,
-        format!("const SSAO_FAST_APPLY: bool = {};\nconst TERRAIN_CAPTURE_ID: bool = {};\nconst TERRAIN_CAPTURE_NO_AO: bool = {};\nconst DETILE_LEVELS: f32 = {:?};\nconst WANG_CELLS: f32 = {:?};\nconst MATERIAL_DIFFUSE_FADE_DEPTH: f32 = {:?};\nconst MATERIAL_LQ_DIFFUSE_CUTOFF: f32 = {:?};\n{}", cfg!(target_os = "android"), std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_ID").is_some(), std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_NO_AO").is_some(), m::DETILE_LEVELS, m::WANG_CELLS, m::MATERIAL_DIFFUSE_FADE_DEPTH, m::MATERIAL_LQ_DIFFUSE_CUTOFF, format!("{grass}{}", include_str!("shader.wgsl")))
+        format!("const SSAO_FAST_APPLY: bool = {};\nconst SSAO_DOWN_STEP: i32 = {};\nconst SSAO_STEPS: u32 = {}u;\nconst SSAO_BLUR_RADIUS: i32 = {};\nconst MOBILE_FAST_DETILE: bool = {};\nconst TERRAIN_CAPTURE_ID: bool = {};\nconst TERRAIN_CAPTURE_NO_AO: bool = {};\nconst DETILE_LEVELS: f32 = {:?};\nconst WANG_CELLS: f32 = {:?};\nconst MATERIAL_DIFFUSE_FADE_DEPTH: f32 = {:?};\nconst MATERIAL_LQ_DIFFUSE_CUTOFF: f32 = {:?};\n{}", cfg!(target_os = "android"), if cfg!(target_os = "android") { 4 } else { 2 }, if cfg!(target_os = "android") { 4u32 } else { 7u32 }, if cfg!(target_os = "android") { 2 } else { 3 }, cfg!(target_os = "android"), std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_ID").is_some(), std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_NO_AO").is_some(), m::DETILE_LEVELS, m::WANG_CELLS, m::MATERIAL_DIFFUSE_FADE_DEPTH, m::MATERIAL_LQ_DIFFUSE_CUTOFF, format!("{grass}{}", include_str!("shader.wgsl")))
     )
 }
 
