@@ -2549,18 +2549,26 @@ impl Game {
         // WireframeHandleAdornments (domains/world_misc.rs).
         let (wire_lines, wire_texts) = rustudio_engine::runtime::domains::world::misc::wire_geometry(&self.doc);
         lines.extend(wire_lines.into_iter().map(|(pos, color)| LineVertex { pos, color }));
+        let view_rect = if playing {
+            rustudio_engine::gui::Gui::active_screen_rect(rect, true)
+        } else {
+            rect
+        };
+        if view_rect != rect {
+            painter.rect_filled(rect, 0.0, Color32::from_rgb(10, 12, 16));
+        }
         let ppp = ctx.pixels_per_point();
         let mut size = [
-            (rect.width() * ppp).round().max(1.0) as u32,
-            (rect.height() * ppp).round().max(1.0) as u32,
+            (view_rect.width() * ppp).round().max(1.0) as u32,
+            (view_rect.height() * ppp).round().max(1.0) as u32,
         ];
         // (a fixed render size: the camera takes its aspect)
         let rrect = match self.view_render_size {
             Some(s) => {
                 size = s;
-                Rect::from_min_size(rect.min, egui::vec2(s[0] as f32, s[1] as f32) / ppp)
+                Rect::from_min_size(view_rect.min, egui::vec2(s[0] as f32, s[1] as f32) / ppp)
             }
-            None => rect,
+            None => view_rect,
         };
         let is_powervr = self.renderer.as_ref().is_some_and(|r| r.caps().is_powervr());
         let is_weak_gpu = is_powervr
@@ -2606,8 +2614,8 @@ impl Game {
         let sep_dragged = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
         let rect_unchanged = self.last_viewport_size[0] > 1.0
             && self.last_viewport_size[1] > 1.0
-            && (rect.width() - self.last_viewport_size[0]).abs() <= 1.0
-            && (rect.height() - self.last_viewport_size[1]).abs() <= 1.0;
+            && (view_rect.width() - self.last_viewport_size[0]).abs() <= 1.0
+            && (view_rect.height() - self.last_viewport_size[1]).abs() <= 1.0;
         let reuse_drag_tex = sep_dragged && !self.is_playing() && rect_unchanged;
         size = if reuse_drag_tex && self.last_render_target[0] > 0 && self.last_render_target[1] > 0 {
             self.last_render_target
@@ -2623,7 +2631,7 @@ impl Game {
         };
         self.used_cached_drag_tex = cached_drag_tex.is_some();
         if !self.used_cached_drag_tex {
-            self.last_viewport_size = [rect.width(), rect.height()];
+            self.last_viewport_size = [view_rect.width(), view_rect.height()];
         }
         let vp_render = rustudio_core::bench::scope("vp_render");
         let tex = if let Some(cached) = cached_drag_tex {
@@ -2727,12 +2735,12 @@ impl Game {
             self.quality_cpu_ms = start.elapsed().as_secs_f32() * 1_000.0;
         }
         // The 3D view behind the GUI (UIBlur samples it).
-        rustudio_engine::gui::share().scene = tex.map(|id| (id, rect));
+        rustudio_engine::gui::share().scene = tex.map(|id| (id, view_rect));
         match tex {
             Some(id) => {
                 painter.image(
                     id,
-                    rect,
+                    view_rect,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
@@ -2748,7 +2756,7 @@ impl Game {
                 if compiling {
                     ctx.request_repaint();
                 }
-                painter.rect_filled(rect, 0.0, theme::BG);
+                painter.rect_filled(view_rect, 0.0, theme::BG);
                 let label = if compiling {
                     match progress {
                         Some((done, total)) if total > 0 => {
@@ -2760,9 +2768,9 @@ impl Game {
                     "3D viewport unavailable (no wgpu device)".to_string()
                 };
                 let text_pos = if progress.is_some_and(|(_, total)| total > 0) {
-                    Pos2::new(rect.center().x, rect.center().y - 12.0)
+                    Pos2::new(view_rect.center().x, view_rect.center().y - 12.0)
                 } else {
-                    rect.center()
+                    view_rect.center()
                 };
                 painter.text(
                     text_pos,
@@ -2773,10 +2781,10 @@ impl Game {
                 );
                 if let Some((done, total)) = progress.filter(|(_, total)| *total > 0) {
                     let frac = (done.min(total) as f32) / (total as f32);
-                    let bar_w = (rect.width() * 0.45).clamp(120.0, 260.0);
+                    let bar_w = (view_rect.width() * 0.45).clamp(120.0, 260.0);
                     let bar_h = 6.0;
                     let bar_rect = Rect::from_center_size(
-                        Pos2::new(rect.center().x, rect.center().y + 12.0),
+                        Pos2::new(view_rect.center().x, view_rect.center().y + 12.0),
                         Vec2::new(bar_w, bar_h),
                     );
                     painter.rect_filled(bar_rect, 3.0, theme::PANEL_ALT);
@@ -2791,7 +2799,7 @@ impl Game {
 
         // Wireframe text: monospace, baseline-left on the point (Studio).
         for (p, text, size, c) in wire_texts {
-            if let Some(at) = self.cam.project(rect, p) {
+            if let Some(at) = self.cam.project(view_rect, p) {
                 let col = Color32::from_rgba_unmultiplied(
                     (c[0].clamp(0.0, 1.0) * 255.0) as u8,
                     (c[1].clamp(0.0, 1.0) * 255.0) as u8,
@@ -2820,7 +2828,10 @@ impl Game {
         // live particles and beams accumulate all previous frames' geometry.
         self.gui.world_batches.clear();
         let playing = self.play.is_some();
-        self.gui.pointer_override = self.lock_center_held().then(|| rect.center());
+        let emul_enabled = rustudio_engine::gui::Gui::device_emulator_enabled();
+        let emul_touch = playing && rustudio_engine::gui::Gui::device_emulator_is_touch();
+        let view_rect = rustudio_engine::gui::Gui::active_screen_rect(rect, playing);
+        self.gui.pointer_override = self.lock_center_held().then(|| view_rect.center());
         {
             let doc_dir = self
                 .doc
@@ -2829,7 +2840,18 @@ impl Game {
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf());
             let (topbar_chat, topbar_inset) = self.play_topbar();
-            let Game { doc, cam, assets, play, gui, game_grab, fixed_dt, .. } = self;
+            let Game {
+                doc,
+                cam,
+                assets,
+                play,
+                gui,
+                game_grab,
+                fixed_dt,
+                emu_touch_down,
+                emu_touch_pos,
+                ..
+            } = self;
             let mut emulator_bar_took = false;
             // (RUSTUDIO_NO_GUI hides every GUI, to tell GUI from 3D in tests.)
             static NO_GUI: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2853,8 +2875,8 @@ impl Game {
                         roots: rustudio_engine::gui::Roots::View,
                     },
                 );
-                if !playing && rustudio_engine::gui::Gui::device_emulator_enabled() {
-                    emulator_bar_took = draw_device_emulator_chrome(ctx, painter, rect);
+                if emul_enabled {
+                    emulator_bar_took = draw_device_emulator_chrome(ctx, painter, rect, playing);
                 }
                 // The game's cursor image over the view. While LockCenter
                 // holds the mouse (shift lock, first person) Roblox draws it
@@ -2863,52 +2885,161 @@ impl Game {
                 // arrow when the game set none); the system cursor is hidden
                 // then (update_game_mouse). Other grabs (a right-drag look)
                 // show nothing.
-                let menu = play.as_ref().is_some_and(|s| s.game.menu_open)
-                    || rustudio_engine::gui::share().core_menu_open;
-                let locked_center = gui.pointer_override.is_some();
-                let (image, at) = if locked_center {
-                    (
-                        play.as_ref().and_then(|s| {
-                            rustudio_engine::mouse_lock::locked_icon(s.mouse_icon, s.cursor_image.as_deref())
-                        }),
-                        Some(rect.center()),
-                    )
-                } else {
-                    (
-                        play.as_ref()
-                            .filter(|s| s.mouse_icon && game_grab.is_none() && !menu)
-                            .and_then(|s| s.cursor_image.clone()),
-                        ctx.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)),
+                if !emul_touch {
+                    let menu = play.as_ref().is_some_and(|s| s.game.menu_open)
+                        || rustudio_engine::gui::share().core_menu_open;
+                    let locked_center = gui.pointer_override.is_some();
+                    let (image, at) = if locked_center {
+                        (
+                            play.as_ref().and_then(|s| {
+                                rustudio_engine::mouse_lock::locked_icon(s.mouse_icon, s.cursor_image.as_deref())
+                            }),
+                            Some(view_rect.center()),
+                        )
+                    } else {
+                        (
+                            play.as_ref()
+                                .filter(|s| s.mouse_icon && game_grab.is_none() && !menu)
+                                .and_then(|s| s.cursor_image.clone()),
+                            ctx.input(|i| i.pointer.latest_pos()).filter(|p| view_rect.contains(*p)),
+                        )
+                    };
+                    if let (Some(id), Some(at)) = (image, at) {
+                        if gui.draw_cursor(&ctx, &painter, assets, doc_dir.as_deref(), &id, at)
+                            && !locked_center
+                        {
+                            ctx.set_cursor_icon(egui::CursorIcon::None);
+                        }
+                    }
+                }
+            } else if emul_enabled {
+                emulator_bar_took = draw_device_emulator_chrome(ctx, painter, rect, playing);
+            }
+            // The game's fingers (touch identity, touch_input.rs) plus mouse-to-touch
+            // emulation when Playtest Device Emulator is active with a touch preset:
+            // the GUI has them first; what it leaves goes to the game's input
+            // (play_game.rs `game_viewport`, play.rs).
+            const EMU_MOUSE_TOUCH_ID: u64 = u64::MAX - 1;
+            let menu = play.as_ref().is_some_and(|s| s.game.menu_open);
+            let core_menu = rustudio_engine::gui::share().core_menu_open;
+            use rustudio_engine::gui::{GuiTouch, TouchOut, TouchState};
+            let mut touches: Vec<GuiTouch> = fingers
+                .iter()
+                .map(|f| GuiTouch {
+                    id: f.id.0,
+                    state: match f.phase {
+                        egui::TouchPhase::Start => TouchState::Begin,
+                        egui::TouchPhase::Move => TouchState::Change,
+                        egui::TouchPhase::End => TouchState::End,
+                        egui::TouchPhase::Cancel => TouchState::Cancel,
+                    },
+                    pos: f.pos,
+                })
+                .collect();
+            if !emul_touch || menu {
+                if *emu_touch_down {
+                    let cancel_pos = emu_touch_pos.take().unwrap_or_else(|| view_rect.center());
+                    *emu_touch_down = false;
+                    touches.push(GuiTouch {
+                        id: EMU_MOUSE_TOUCH_ID,
+                        state: TouchState::Cancel,
+                        pos: cancel_pos,
+                    });
+                }
+            } else if fingers.is_empty() {
+                let clamp_pos = |p: Pos2| {
+                    Pos2::new(
+                        p.x.clamp(view_rect.min.x, view_rect.max.x),
+                        p.y.clamp(view_rect.min.y, view_rect.max.y),
                     )
                 };
-                if let (Some(id), Some(at)) = (image, at) {
-                    if gui.draw_cursor(&ctx, &painter, assets, doc_dir.as_deref(), &id, at)
-                        && !locked_center
-                    {
-                        ctx.set_cursor_icon(egui::CursorIcon::None);
+                let (ev_down, ev_up, primary_down, latest_pos) = ctx.input(|i| {
+                    let mut down_pos = None;
+                    let mut up_pos = None;
+                    for e in &i.events {
+                        if let egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            ..
+                        } = e
+                        {
+                            if *pressed {
+                                down_pos = Some(*pos);
+                            } else {
+                                up_pos = Some(*pos);
+                            }
+                        }
+                    }
+                    let fallback_pos = i.pointer.interact_pos().or_else(|| i.pointer.latest_pos());
+                    (
+                        down_pos.or_else(|| i.pointer.primary_pressed().then_some(fallback_pos).flatten()),
+                        up_pos.or_else(|| i.pointer.primary_released().then_some(fallback_pos).flatten()),
+                        i.pointer.primary_down(),
+                        fallback_pos,
+                    )
+                });
+                if let (Some(dp), Some(up)) = (ev_down, ev_up) {
+                    if !emulator_bar_took && view_rect.contains(dp) {
+                        touches.push(GuiTouch {
+                            id: EMU_MOUSE_TOUCH_ID,
+                            state: TouchState::Begin,
+                            pos: dp,
+                        });
+                        touches.push(GuiTouch {
+                            id: EMU_MOUSE_TOUCH_ID,
+                            state: TouchState::End,
+                            pos: clamp_pos(up),
+                        });
+                    }
+                    *emu_touch_down = false;
+                    *emu_touch_pos = None;
+                } else if let Some(dp) = ev_down {
+                    if !emulator_bar_took && view_rect.contains(dp) {
+                        if *emu_touch_down {
+                            let prev = emu_touch_pos.unwrap_or(dp);
+                            touches.push(GuiTouch {
+                                id: EMU_MOUSE_TOUCH_ID,
+                                state: TouchState::Cancel,
+                                pos: prev,
+                            });
+                        }
+                        touches.push(GuiTouch {
+                            id: EMU_MOUSE_TOUCH_ID,
+                            state: TouchState::Begin,
+                            pos: dp,
+                        });
+                        *emu_touch_down = true;
+                        *emu_touch_pos = Some(dp);
+                    }
+                } else if *emu_touch_down && (ev_up.is_some() || !primary_down) {
+                    let ep = ev_up
+                        .or(latest_pos)
+                        .map(|p| clamp_pos(p))
+                        .or(*emu_touch_pos)
+                        .unwrap_or_else(|| view_rect.center());
+                    touches.push(GuiTouch {
+                        id: EMU_MOUSE_TOUCH_ID,
+                        state: TouchState::End,
+                        pos: ep,
+                    });
+                    *emu_touch_down = false;
+                    *emu_touch_pos = None;
+                } else if *emu_touch_down && primary_down {
+                    if let Some(p) = latest_pos.map(|p| clamp_pos(p)) {
+                        if *emu_touch_pos != Some(p) {
+                            touches.push(GuiTouch {
+                                id: EMU_MOUSE_TOUCH_ID,
+                                state: TouchState::Change,
+                                pos: p,
+                            });
+                            *emu_touch_pos = Some(p);
+                        }
                     }
                 }
             }
-            // The game's fingers (touch identity, touch_input.rs): the GUI
-            // has them first; what it leaves goes to the game's input
-            // (play_game.rs `game_viewport`, play.rs).
-            if !fingers.is_empty() {
-                use rustudio_engine::gui::{GuiTouch, TouchOut, TouchState};
-                let touches: Vec<GuiTouch> = fingers
-                    .iter()
-                    .map(|f| GuiTouch {
-                        id: f.id.0,
-                        state: match f.phase {
-                            egui::TouchPhase::Start => TouchState::Begin,
-                            egui::TouchPhase::Move => TouchState::Change,
-                            egui::TouchPhase::End => TouchState::End,
-                            egui::TouchPhase::Cancel => TouchState::Cancel,
-                        },
-                        pos: f.pos,
-                    })
-                    .collect();
-                let menu = play.as_ref().is_some_and(|s| s.game.menu_open);
-                let core_menu = rustudio_engine::gui::share().core_menu_open;
+            let had_touches = !touches.is_empty();
+            if had_touches {
                 let outs: Vec<TouchOut> = if playing && !menu {
                     let mut v = gui.touch_input(&touches, rect);
                     if core_menu {
@@ -2920,13 +3051,18 @@ impl Game {
                 } else {
                     // (the menu covers the game: every finger is processed)
                     let inset = gui.input_inset.unwrap_or(mech::GUI_TOP_INSET);
+                    let scale = if emul_enabled {
+                        rustudio_engine::gui::Gui::active_display_scale(rect, playing)
+                    } else {
+                        1.0
+                    };
                     touches
                         .iter()
                         .map(|t| TouchOut {
                             id: t.id,
                             state: t.state,
-                            x: t.pos.x - rect.left(),
-                            y: t.pos.y - rect.top() - inset,
+                            x: (t.pos.x - view_rect.left()) / scale,
+                            y: (t.pos.y - view_rect.top()) / scale - inset,
                             dx: 0.0,
                             dy: 0.0,
                             sunk: true,
@@ -2940,8 +3076,14 @@ impl Game {
             }
             // (The open legacy egui menu covers the game's GUIs: they get no input.
             // CoreScripts' SettingsHub is drawn by `gui` itself, so `gui.input` must run.)
-            if playing && !play.as_ref().is_some_and(|s| s.game.menu_open) {
-                let took = gui.input(&ctx, &resp, rect);
+            if playing && !menu {
+                let took = if emulator_bar_took {
+                    true
+                } else if emul_touch {
+                    *emu_touch_down || had_touches
+                } else {
+                    gui.input(&ctx, &resp, rect)
+                };
                 if gui.wheel_sunk() {
                     if let Some(s) = play.as_mut() {
                         s.wheel_processed = true;
@@ -2999,11 +3141,16 @@ impl Game {
                 Some((id, &s.map.s2c))
             });
             let s2c = server.map(|(_, m)| move |r: Ref| m.get(&r).copied());
+            let fx_rect = if play.is_some() {
+                rustudio_engine::gui::Gui::active_screen_rect(rect, true)
+            } else {
+                rect
+            };
             let live = effects.frame(
                 rustudio_render::effects::FrameIn {
                     doc,
                     cam,
-                    rect,
+                    rect: fx_rect,
                     dt: fixed_dt.unwrap_or(dt),
                     quality,
                     texture: &mut |id| gui.fx_texture(&ctx, assets, doc_dir.as_deref(), id),
@@ -4843,6 +4990,7 @@ fn draw_device_emulator_chrome(
     ctx: &egui::Context,
     painter: &egui::Painter,
     rect: Rect,
+    playing: bool,
 ) -> bool {
     let Some((screen, chassis)) = rustudio_engine::gui::Gui::device_emulator_frame_rects(rect) else {
         return false;
@@ -4896,26 +5044,31 @@ fn draw_device_emulator_chrome(
         _ => paint_ipad_pro_frame(painter, screen, chassis),
     }
 
-    // Subtle non-interactive TopBar guide (58 logical pt) matching Playtest CoreUISafeInsets.
-    let disp_scale = rustudio_engine::gui::Gui::active_display_scale(rect, false);
-    let topbar_h = (58.0 * disp_scale).min(screen.height() * 0.25);
-    if topbar_h >= 6.0 {
-        let bar_r = Rect::from_min_size(screen.min, egui::vec2(screen.width(), topbar_h));
-        painter.rect_filled(bar_r, 0.0, Color32::from_rgba_unmultiplied(18, 22, 30, 42));
-        let pill_h = (topbar_h * 0.62).clamp(6.0, 36.0);
-        let pill_y = screen.min.y + (topbar_h - pill_h) * 0.5;
-        let pad_x = (12.0 * disp_scale).max(4.0);
-        let pill1 = Rect::from_min_size(Pos2::new(screen.min.x + pad_x, pill_y), egui::vec2(pill_h, pill_h));
-        let pill2 = Rect::from_min_size(Pos2::new(pill1.max.x + pad_x * 0.6, pill_y), egui::vec2(pill_h, pill_h));
-        let pill_col = Color32::from_rgba_unmultiplied(235, 240, 250, 46);
-        painter.rect_filled(pill1, pill_h * 0.5, pill_col);
-        painter.rect_filled(pill2, pill_h * 0.5, pill_col);
-        painter.line_segment(
-            [Pos2::new(screen.min.x, bar_r.max.y), Pos2::new(screen.max.x, bar_r.max.y)],
-            egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
-        );
+    // Subtle non-interactive TopBar guide (58 logical pt) in Edit mode only;
+    // Playtest already draws the real CoreGui TopBar inside the emulated screen.
+    if !playing {
+        let disp_scale = rustudio_engine::gui::Gui::active_display_scale(rect, false);
+        let topbar_h = (58.0 * disp_scale).min(screen.height() * 0.25);
+        if topbar_h >= 6.0 {
+            let bar_r = Rect::from_min_size(screen.min, egui::vec2(screen.width(), topbar_h));
+            painter.rect_filled(bar_r, 0.0, Color32::from_rgba_unmultiplied(18, 22, 30, 42));
+            let pill_h = (topbar_h * 0.62).clamp(6.0, 36.0);
+            let pill_y = screen.min.y + (topbar_h - pill_h) * 0.5;
+            let pad_x = (12.0 * disp_scale).max(4.0);
+            let pill1 = Rect::from_min_size(Pos2::new(screen.min.x + pad_x, pill_y), egui::vec2(pill_h, pill_h));
+            let pill2 = Rect::from_min_size(Pos2::new(pill1.max.x + pad_x * 0.6, pill_y), egui::vec2(pill_h, pill_h));
+            let pill_col = Color32::from_rgba_unmultiplied(235, 240, 250, 46);
+            painter.rect_filled(pill1, pill_h * 0.5, pill_col);
+            painter.rect_filled(pill2, pill_h * 0.5, pill_col);
+            painter.line_segment(
+                [Pos2::new(screen.min.x, bar_r.max.y), Pos2::new(screen.max.x, bar_r.max.y)],
+                egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+            );
+        }
     }
 
+    let cur_scale = rustudio_engine::gui::Gui::device_emulator_scale();
+    let cur_is_touch = rustudio_engine::gui::Gui::device_emulator_preset_is_touch(cur_preset);
     let mut bar_took = false;
     let area_resp = egui::Area::new(egui::Id::new("device_emulator_top_bar"))
         .order(egui::Order::Foreground)
@@ -4933,7 +5086,7 @@ fn draw_device_emulator_chrome(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        egui::ComboBox::from_id_salt("device_emulator_preset_combo")
+                        let combo_resp = egui::ComboBox::from_id_salt("device_emulator_preset_combo")
                             .width(152.0)
                             .selected_text(rustudio_engine::gui::Gui::device_emulator_preset_label(cur_preset))
                             .show_ui(ui, |ui| {
@@ -4946,9 +5099,23 @@ fn draw_device_emulator_chrome(
                                     }
                                 }
                             });
+                        if combo_resp.inner.is_some()
+                            || combo_resp.response.hovered()
+                            || combo_resp.response.clicked()
+                        {
+                            bar_took = true;
+                        }
                         let orient_label = if cur_landscape { "Landscape ↻" } else { "Portrait ↻" };
                         if ui.small_button(orient_label).on_hover_text("Flip Portrait / Landscape").clicked() {
                             rustudio_engine::gui::Gui::toggle_device_emulator_orientation();
+                            ctx.request_repaint();
+                        }
+                        let scale_label = match cur_scale {
+                            None => "Fit".to_string(),
+                            Some(s) => format!("{}%", (s * 100.0).round() as u32),
+                        };
+                        if ui.small_button(scale_label).on_hover_text("Cycle Scale (Fit / 50% / 75% / 100%)").clicked() {
+                            rustudio_engine::gui::Gui::cycle_device_emulator_scale();
                             ctx.request_repaint();
                         }
                         ui.label(
@@ -4957,6 +5124,14 @@ fn draw_device_emulator_chrome(
                                 .size(11.0)
                                 .color(theme::TEXT_DIM),
                         );
+                        if cur_is_touch {
+                            ui.label(
+                                egui::RichText::new("Touch")
+                                    .size(10.5)
+                                    .color(theme::ACCENT),
+                            )
+                            .on_hover_text("Touch Emulation active (UserInputService.TouchEnabled = true)");
+                        }
                         if ui.small_button("×").on_hover_text("Close Device Emulator").clicked() {
                             rustudio_engine::gui::Gui::set_device_emulator_enabled(false);
                             ctx.request_repaint();

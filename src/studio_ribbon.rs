@@ -430,7 +430,7 @@ impl Editor {
                     }
                 }
                 let dev_emul = rustudio_engine::gui::Gui::device_emulator_enabled();
-                let dev_enabled = mode.is_none();
+                let dev_enabled = true;
                 let dev_color = if dev_emul && dev_enabled { pal.accent } else { pal.text };
                 let dev_resp = top_icon(ui, "device-mobile", dev_color, dev_enabled).on_hover_text(
                     if dev_emul {

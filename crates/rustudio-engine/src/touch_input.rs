@@ -1335,6 +1335,9 @@ pub fn game_touch() -> bool {
     if let Some(v) = TEST_GAME_TOUCH.with(|c| c.get()) {
         return v;
     }
+    if crate::gui::Gui::device_emulator_enabled() {
+        return crate::gui::Gui::device_emulator_is_touch();
+    }
     match env_touch_override() {
         Some(v) => v,
         None => cfg!(target_os = "android") && !kbm_active(),

@@ -368,7 +368,7 @@ impl Editor {
             "editor_joystick" => (true, Some(rustudio_core::rustudio_settings::joystick_enabled())),
             "mobile_floating_windows" => (true, Some(rustudio_core::rustudio_settings::mobile_floating_windows())),
             "virtual_mouse" => (true, Some(rustudio_core::rustudio_settings::virtual_mouse_enabled())),
-            "device_simulator" => (edit, Some(rustudio_engine::gui::Gui::device_emulator_enabled())),
+            "device_simulator" => (true, Some(rustudio_engine::gui::Gui::device_emulator_enabled())),
             "show_grid" => (true, Some(self.show_grid)),
             "align_dragged" => (true, Some(self.align_dragged)),
             "dragger_menu" | "dragger_physical" | "dragger_geometric" => (true, None),
