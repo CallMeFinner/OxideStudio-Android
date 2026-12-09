@@ -1,3 +1,28 @@
+<div align="center">
+
+# 🛑 THIS FORK IS DISCONTINUED — GO TO OFFICIAL RUSTUDIO 🛑
+
+### **Development on `Rustudio-Android` has officially stopped.**
+
+👉 **Go to the official upstream repository here:**
+
+# **[https://github.com/rustudio-org/rustudio](https://github.com/rustudio-org/rustudio)**
+
+<a href="https://github.com/rustudio-org/rustudio"><img src="https://img.shields.io/badge/Official%20Repo-github.com%2Frustudio--org%2Frustudio-2ea44f?style=for-the-badge&logo=github" alt="Go to official rustudio-org/rustudio repository"></a>
+
+</div>
+
+> [!CAUTION]
+> **This fork is no longer actively maintained.**
+>
+> All of our Android work (4-ABI packaging, mobile controls, pointer capture, Mali/GLES3 optimizations, SAF storage, MCP Studio Bridge, and RuANIMATOR tools — with the proprietary Discord SDK removed and aligned strictly to `GPL-3.0-only`) has been submitted directly to the official upstream repository in **[rustudio-org/rustudio#132](https://github.com/rustudio-org/rustudio/pull/132)**.
+>
+> Please head over to **[https://github.com/rustudio-org/rustudio](https://github.com/rustudio-org/rustudio)** (and [web.rustudio.org](https://web.rustudio.org)) for all official updates going forward.
+>
+> *Note for anyone still running older APKs:* the hosted MCP cloud relay hit its free Vercel usage limit (HTTP 402), so use the **Direct Tunnel URL** fallback in the MCP panel.
+
+---
+
 <p align="center">
   <img src="assets/icons/rustudio-256.png" width="128" alt="rustudio icon">
 </p>
