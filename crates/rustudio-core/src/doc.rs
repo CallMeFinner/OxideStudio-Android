@@ -770,7 +770,15 @@ pub fn sanitize_dom_for_serialization(dom: &mut WeakDom, roots: &[Ref]) {
         }
         if class.as_str() == "Sound" {
             if let Some(pitch) = inst.properties.remove(&ustr("Pitch")) {
-                if !inst.properties.contains_key(&ustr("PlaybackSpeed")) { inst.properties.insert(ustr("PlaybackSpeed"), pitch); }
+                let speed_is_default = match inst.properties.get(&ustr("PlaybackSpeed")) {
+                    None => true,
+                    Some(Variant::Float32(v)) => (*v - 1.0).abs() < 1e-6,
+                    Some(Variant::Float64(v)) => (*v - 1.0).abs() < 1e-6,
+                    _ => false,
+                };
+                if speed_is_default {
+                    inst.properties.insert(ustr("PlaybackSpeed"), pitch);
+                }
             }
         }
         stack.extend_from_slice(inst.children());

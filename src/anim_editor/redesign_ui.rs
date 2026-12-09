@@ -422,6 +422,40 @@ impl Editor {
                                         ) {
                                             self.ui.anim.ruler_in_frames = !self.ui.anim.ruler_in_frames;
                                         }
+                                        if mat_menu_row(
+                                            ui,
+                                            "layout-grid",
+                                            "Show Timeline Grid",
+                                            Some(self.ui.anim.show_grid),
+                                        ) {
+                                            self.ui.anim.show_grid = !self.ui.anim.show_grid;
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Grid Density")
+                                                .size(10.5)
+                                                .color(MAT_TEXT_DIM),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            for &(code, lbl) in &[(0u8, "Sparse"), (1u8, "Normal"), (2u8, "Dense")] {
+                                                let active_d = self.ui.anim.grid_density == code;
+                                                if mat_text_pill(
+                                                    ui,
+                                                    None,
+                                                    lbl,
+                                                    "",
+                                                    active_d,
+                                                    MAT_LAVENDER,
+                                                    true,
+                                                    26.0,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.ui.anim.grid_density = code;
+                                                }
+                                            }
+                                        });
                                     });
 
                                     if mat_icon_pill(
@@ -1386,9 +1420,14 @@ impl Editor {
 
                     self.ui.anim.draw_scratch.grid_t.clear();
                     self.ui.anim.draw_scratch.grid_x.clear();
+                    let eff_step_t = match self.ui.anim.grid_density {
+                        0 => step_t * 2.0,
+                        2 => (step_t * 0.5).max(1.0 / fps.max(1.0)),
+                        _ => step_t,
+                    };
                     let mut t_cur = 0.0_f32;
                     let mut guard = 0usize;
-                    while t_cur <= duration + 1e-4 && guard < 256 {
+                    while t_cur <= duration + 1e-4 && guard < 512 {
                         guard += 1;
                         let x = time_to_x(r_rect.min.x, t_cur.min(duration));
                         if x >= r_rect.min.x - 24.0 && x <= r_rect.max.x + 24.0 {
@@ -1411,7 +1450,7 @@ impl Editor {
                                 MAT_TEXT_DIM,
                             );
                         }
-                        t_cur += step_t;
+                        t_cur += eff_step_t;
                     }
 
                     let px = time_to_x(r_rect.min.x, self.ui.anim.time);
@@ -1493,12 +1532,14 @@ impl Editor {
                         Stroke::new(1.0, MAT_BORDER),
                     );
 
-                    for &gx in &self.ui.anim.draw_scratch.grid_x {
-                        if gx >= m_rect.min.x && gx <= m_rect.max.x {
-                            lp.line_segment(
-                                [Pos2::new(gx, m_rect.min.y), Pos2::new(gx, m_rect.max.y)],
-                                Stroke::new(0.75, MAT_BORDER_SUBTLE),
-                            );
+                    if self.ui.anim.show_grid {
+                        for &gx in &self.ui.anim.draw_scratch.grid_x {
+                            if gx >= m_rect.min.x && gx <= m_rect.max.x {
+                                lp.line_segment(
+                                    [Pos2::new(gx, m_rect.min.y), Pos2::new(gx, m_rect.max.y)],
+                                    Stroke::new(0.75, MAT_BORDER_SUBTLE),
+                                );
+                            }
                         }
                     }
 
@@ -1785,12 +1826,14 @@ impl Editor {
                                         Stroke::new(0.5, MAT_BORDER_SUBTLE),
                                     );
 
-                                    for &gx in &self.ui.anim.draw_scratch.grid_x {
-                                        if gx >= lane_rect.min.x && gx <= lane_rect.max.x {
-                                            lp.line_segment(
-                                                [Pos2::new(gx, lane_rect.min.y), Pos2::new(gx, lane_rect.max.y)],
-                                                Stroke::new(0.75, MAT_BORDER_SUBTLE),
-                                            );
+                                    if self.ui.anim.show_grid {
+                                        for &gx in &self.ui.anim.draw_scratch.grid_x {
+                                            if gx >= lane_rect.min.x && gx <= lane_rect.max.x {
+                                                lp.line_segment(
+                                                    [Pos2::new(gx, lane_rect.min.y), Pos2::new(gx, lane_rect.max.y)],
+                                                    Stroke::new(0.75, MAT_BORDER_SUBTLE),
+                                                );
+                                            }
                                         }
                                     }
 

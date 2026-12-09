@@ -297,6 +297,8 @@ pub struct AnimEditorState {
     pub floor_collision: bool,
     floor_y_override: Option<f32>,
     ruler_in_frames: bool,
+    show_grid: bool,
+    grid_density: u8,
     timeline_zoom: f32,
     timeline_pan: f32, // 0.0..=1.0 normalized pan offset when zoomed in
     tree_col_width: Option<f32>, // User-resized left joint tree width (None = responsive auto)
@@ -488,6 +490,8 @@ impl Default for AnimEditorState {
             floor_collision: false,
             floor_y_override: None,
             ruler_in_frames: true,
+            show_grid: true,
+            grid_density: 1,
             timeline_zoom: 1.0,
             timeline_pan: 0.0,
             tree_col_width: None,
@@ -3672,7 +3676,22 @@ impl Editor {
                 .get(j.part0)
                 .map(|sp| sp.xf)
                 .unwrap_or_else(|| part_cframe(&self.game.doc, j.part0));
-            let pivot = rustudio_engine::ltypes::cf_mul(&p0, &j.c0);
+            let base_pivot = rustudio_engine::ltypes::cf_mul(&p0, &j.c0);
+            let tr_pos = match self.game.doc.prop(j.motor, "Transform") {
+                Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf).pos,
+                _ => Vec3::ZERO,
+            };
+            let pivot = if tr_pos.length_squared() > 1e-8 {
+                rustudio_engine::ltypes::cf_mul(
+                    &base_pivot,
+                    &Xform {
+                        pos: tr_pos,
+                        rot: Mat3::IDENTITY,
+                    },
+                )
+            } else {
+                base_pivot
+            };
             return Some((pivot.pos, pivot.rot));
         }
         if !self.ui.anim.anim_open || !self.is_active_rig_part(part_r) {
@@ -4850,6 +4869,65 @@ impl Editor {
             .with_child(root_pose)
     }
 
+    fn build_single_joint_keyframe_builder(
+        &self,
+        rig_r: Option<Ref>,
+        time: f32,
+        joint_name: &str,
+        xf: Xform,
+    ) -> InstanceBuilder {
+        let mut root_name = "HumanoidRootPart".to_string();
+        let mut parent_of: HashMap<String, String> = HashMap::new();
+        if let Some(rr) = rig_r {
+            let rig = Rig::read(&self.game.doc, rr);
+            if let Some(rn) = self.game.doc.dom.get_by_ref(rig.root).map(|i| i.name.clone()) {
+                root_name = rn;
+            } else if let Some(rn) = self.game.doc.dom.get_by_ref(rr).map(|i| i.name.clone()) {
+                root_name = rn;
+            }
+            for j in rig_joints(&self.game.doc, rr) {
+                parent_of.insert(j.part1_name, j.part0_name);
+            }
+        }
+        let mut chain: Vec<String> = vec![joint_name.to_string()];
+        let mut cur = joint_name.to_string();
+        let mut guard = 0usize;
+        while cur != root_name && guard < 64 {
+            guard += 1;
+            if let Some(p) = parent_of.get(&cur) {
+                if chain.iter().any(|x| x == p) {
+                    break;
+                }
+                chain.push(p.clone());
+                cur = p.clone();
+            } else {
+                chain.push(root_name.clone());
+                break;
+            }
+        }
+        chain.reverse();
+        let ident = Xform {
+            pos: Vec3::ZERO,
+            rot: Mat3::IDENTITY,
+        };
+        let mut leaf = InstanceBuilder::new("Pose")
+            .with_name(joint_name)
+            .with_property("CFrame", Variant::CFrame(xf.to_cframe()))
+            .with_property("Weight", Variant::Float32(1.0));
+        for anc in chain.iter().rev().skip(1) {
+            let mut node = InstanceBuilder::new("Pose")
+                .with_name(anc.as_str())
+                .with_property("CFrame", Variant::CFrame(ident.to_cframe()))
+                .with_property("Weight", Variant::Float32(0.0));
+            node.add_child(leaf);
+            leaf = node;
+        }
+        InstanceBuilder::new("Keyframe")
+            .with_name("Keyframe")
+            .with_property("Time", Variant::Float32(time))
+            .with_child(leaf)
+    }
+
     /// Creates a new KeyframeSequence inside `AnimSaves` (creating the Folder if needed) with t = 0.0.
     fn create_new_clip(&mut self, rig_r: Ref) {
         let anim_saves = self
@@ -4966,9 +5044,12 @@ impl Editor {
                 );
             }
         } else {
-            let mut evaluated = evaluate_clip(&kfs, time);
-            evaluated.insert(joint_name.to_string(), xf);
-            let kf_builder = self.build_keyframe_builder(self.ui.anim.rig_ref, time, &evaluated);
+            let kf_builder = self.build_single_joint_keyframe_builder(
+                self.ui.anim.rig_ref,
+                time,
+                joint_name,
+                xf,
+            );
             self.game.doc.insert(clip_r, kf_builder);
         }
     }

@@ -1772,6 +1772,7 @@ public class RustudioActivity extends NativeActivity {
 
     private static final class ImeProxyView extends View {
         private int composingLen = 0;
+        private String composingText = "";
 
         ImeProxyView(Context ctx) {
             super(ctx);
@@ -1795,6 +1796,7 @@ public class RustudioActivity extends NativeActivity {
         @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
             outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
@@ -1810,35 +1812,48 @@ public class RustudioActivity extends NativeActivity {
                 super(targetView, false);
             }
 
-            @Override
-            public boolean commitText(CharSequence text, int newCursorPosition) {
-                if (composingLen > 0) {
-                    nativeImeDelete(composingLen, 0);
+            private void applyComposingDiff(String nextText, boolean keepComposing) {
+                String prev = composingText;
+                int prevLen = prev.length();
+                int nextLen = nextText.length();
+                int common = 0;
+                while (common < prevLen && common < nextLen && prev.charAt(common) == nextText.charAt(common)) {
+                    common++;
+                }
+                int deleteCount = prev.codePointCount(common, prevLen);
+                if (deleteCount > 0) {
+                    nativeImeDelete(deleteCount, 0);
+                }
+                if (common < nextLen) {
+                    nativeImeCommitText(nextText.substring(common));
+                }
+                if (keepComposing) {
+                    composingText = nextText;
+                    composingLen = nextText.codePointCount(0, nextLen);
+                } else {
+                    composingText = "";
                     composingLen = 0;
                 }
-                if (text != null && text.length() > 0) {
-                    nativeImeCommitText(text.toString());
-                }
+            }
+
+            @Override
+            public boolean commitText(CharSequence text, int newCursorPosition) {
+                String nextText = text != null ? text.toString() : "";
+                applyComposingDiff(nextText, false);
                 return true;
             }
 
             @Override
             public boolean setComposingText(CharSequence text, int newCursorPosition) {
-                if (composingLen > 0) {
-                    nativeImeDelete(composingLen, 0);
-                    composingLen = 0;
-                }
-                if (text != null && text.length() > 0) {
-                    String s = text.toString();
-                    nativeImeCommitText(s);
-                    composingLen = s.codePointCount(0, s.length());
-                }
+                String nextText = text != null ? text.toString() : "";
+                applyComposingDiff(nextText, true);
                 return true;
             }
 
             @Override
             public boolean finishComposingText() {
                 composingLen = 0;
+                composingText = "";
                 return true;
             }
 
@@ -1846,6 +1861,11 @@ public class RustudioActivity extends NativeActivity {
             public boolean deleteSurroundingText(int beforeLength, int afterLength) {
                 if (composingLen > 0) {
                     composingLen = Math.max(0, composingLen - beforeLength);
+                    if (composingLen == 0) {
+                        composingText = "";
+                    } else if (beforeLength > 0 && composingText.length() > beforeLength) {
+                        composingText = composingText.substring(0, composingText.length() - beforeLength);
+                    }
                 }
                 if (beforeLength > 0 || afterLength > 0) {
                     nativeImeDelete(beforeLength, afterLength);
@@ -1856,6 +1876,7 @@ public class RustudioActivity extends NativeActivity {
             @Override
             public boolean performEditorAction(int editorAction) {
                 composingLen = 0;
+                composingText = "";
                 nativeImeKey(KeyEvent.KEYCODE_ENTER, true);
                 nativeImeKey(KeyEvent.KEYCODE_ENTER, false);
                 return true;

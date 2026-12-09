@@ -1728,8 +1728,8 @@ impl CloudUi {
                 for warn in warnings {
                     let _ = tx.send(Msg::Log(Level::Warn, warn));
                 }
+                rustudio_core::doc::sanitize_dom_for_serialization(&mut dom, &roots);
                 if uploaded_count > 0 {
-                    rustudio_core::doc::sanitize_dom_for_serialization(&mut dom, &roots);
                     let _ = tx.send(Msg::Log(
                         Level::Info,
                         format!("Uploaded {uploaded_count} local imported asset(s) to Roblox before publishing"),
