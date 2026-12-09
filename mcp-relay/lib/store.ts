@@ -59,9 +59,21 @@ function setCachedTunnel(key: string, record: TunnelRecord): void {
   readCache.set(key, { record, cachedAt: Date.now() });
 }
 
+export function invalidateCachedTunnel(key: string): void {
+  readCache.delete(key);
+}
+
 function getTursoConfig(): { url: string; token: string } | null {
-  const rawUrl = (process.env.TURSO_DATABASE_URL || process.env.LIBSQL_URL)?.trim();
-  const token = (process.env.TURSO_AUTH_TOKEN || process.env.LIBSQL_AUTH_TOKEN)?.trim();
+  const rawUrl = (
+    process.env.TURSO_DATABASE_URL ||
+    process.env.TURSO_URL ||
+    process.env.LIBSQL_URL
+  )?.trim();
+  const token = (
+    process.env.TURSO_AUTH_TOKEN ||
+    process.env.TURSO_TOKEN ||
+    process.env.LIBSQL_AUTH_TOKEN
+  )?.trim();
   if (!rawUrl || !token) {
     return null;
   }
@@ -212,6 +224,11 @@ async function upstashCommand<T = unknown>(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    if (text.includes("max requests limit exceeded")) {
+      throw new Error(
+        "Upstash Redis free-tier request limit exceeded. Configure TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel Environment Variables and redeploy."
+      );
+    }
     throw new Error(
       `Upstash REST error (${response.status}): ${text.slice(0, 200)}`
     );
@@ -222,6 +239,31 @@ async function upstashCommand<T = unknown>(
     throw new Error(`Upstash command failed: ${data.error}`);
   }
   return data.result as T;
+}
+
+export async function checkStorageHealth(): Promise<{
+  backend: StorageBackend;
+  ok: boolean;
+  error?: string;
+}> {
+  const backend = getStorageBackend();
+  try {
+    if (backend === "turso") {
+      await tursoExecute("SELECT 1", [], true);
+      return { backend, ok: true };
+    }
+    if (backend === "upstash") {
+      await upstashCommand(["PING"]);
+      return { backend, ok: true };
+    }
+    return { backend, ok: true };
+  } catch (err) {
+    return {
+      backend,
+      ok: false,
+      error: err instanceof Error ? err.message : "Unknown storage error",
+    };
+  }
 }
 
 export function validateKey(key: unknown): { ok: true; key: string } | { ok: false; error: string } {
@@ -387,12 +429,18 @@ export async function saveTunnel(
   memoryStore.set(key, record);
 }
 
-export async function getTunnel(key: string): Promise<TunnelRecord | null> {
+export async function getTunnel(
+  key: string,
+  opts?: { bypassCache?: boolean }
+): Promise<TunnelRecord | null> {
   const backend = getStorageBackend();
+  const bypassCache = opts?.bypassCache ?? false;
 
   if (backend === "turso") {
-    const cached = getCachedTunnel(key);
-    if (cached) return cached;
+    if (!bypassCache) {
+      const cached = getCachedTunnel(key);
+      if (cached) return cached;
+    }
 
     const now = Date.now();
     const result = await tursoExecute(
@@ -431,8 +479,10 @@ export async function getTunnel(key: string): Promise<TunnelRecord | null> {
   }
 
   if (backend === "upstash") {
-    const cached = getCachedTunnel(key);
-    if (cached) return cached;
+    if (!bypassCache) {
+      const cached = getCachedTunnel(key);
+      if (cached) return cached;
+    }
 
     const raw = await upstashCommand<string | null>([
       "GET",
