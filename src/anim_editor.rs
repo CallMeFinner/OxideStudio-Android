@@ -337,6 +337,7 @@ pub struct AnimEditorState {
 
     // Accessory Fitter
     accessory_target_part: usize,
+    accessory_clone_on_convert: bool,
 
     // UGC Validation cache
     ugc_results: Vec<UgcCheckResult>,
@@ -521,6 +522,7 @@ impl Default for AnimEditorState {
             import_rx: None,
 
             accessory_target_part: 0,
+            accessory_clone_on_convert: false,
 
             ugc_results: Vec::new(),
             ugc_last_target: None,
@@ -568,13 +570,114 @@ impl Default for AnimEditorState {
 
 const SPEEDS: [f32; 5] = [0.25, 0.5, 1.0, 1.5, 2.0];
 
-const ACCESSORY_ATTACH_TARGETS: [(&str, &str); 6] = [
-    ("Head (HatAttachment)", "HatAttachment"),
-    ("Head (HairAttachment)", "HairAttachment"),
-    ("Head (FaceFrontAttachment)", "FaceFrontAttachment"),
-    ("Torso / UpperTorso (BodyBackAttachment)", "BodyBackAttachment"),
-    ("Torso / UpperTorso (BodyFrontAttachment)", "BodyFrontAttachment"),
-    ("Torso / UpperTorso (NeckAttachment)", "NeckAttachment"),
+#[derive(Clone, Copy)]
+struct AccessorySlotSpec {
+    label: &'static str,
+    attachment_name: &'static str,
+    r15_part: &'static str,
+    r6_part: &'static str,
+    accessory_type: &'static str,
+}
+
+const ACCESSORY_ATTACH_TARGETS: &[AccessorySlotSpec] = &[
+    AccessorySlotSpec {
+        label: "Hat (HatAttachment)",
+        attachment_name: "HatAttachment",
+        r15_part: "Head",
+        r6_part: "Head",
+        accessory_type: "Hat",
+    },
+    AccessorySlotSpec {
+        label: "Hair (HairAttachment)",
+        attachment_name: "HairAttachment",
+        r15_part: "Head",
+        r6_part: "Head",
+        accessory_type: "Hair",
+    },
+    AccessorySlotSpec {
+        label: "Face Front (FaceFrontAttachment)",
+        attachment_name: "FaceFrontAttachment",
+        r15_part: "Head",
+        r6_part: "Head",
+        accessory_type: "Face",
+    },
+    AccessorySlotSpec {
+        label: "Face Center (FaceCenterAttachment)",
+        attachment_name: "FaceCenterAttachment",
+        r15_part: "Head",
+        r6_part: "Head",
+        accessory_type: "Face",
+    },
+    AccessorySlotSpec {
+        label: "Neck (NeckAttachment)",
+        attachment_name: "NeckAttachment",
+        r15_part: "UpperTorso",
+        r6_part: "Torso",
+        accessory_type: "Neck",
+    },
+    AccessorySlotSpec {
+        label: "Back (BodyBackAttachment)",
+        attachment_name: "BodyBackAttachment",
+        r15_part: "UpperTorso",
+        r6_part: "Torso",
+        accessory_type: "Back",
+    },
+    AccessorySlotSpec {
+        label: "Front (BodyFrontAttachment)",
+        attachment_name: "BodyFrontAttachment",
+        r15_part: "UpperTorso",
+        r6_part: "Torso",
+        accessory_type: "Front",
+    },
+    AccessorySlotSpec {
+        label: "Waist Center (WaistCenterAttachment)",
+        attachment_name: "WaistCenterAttachment",
+        r15_part: "LowerTorso",
+        r6_part: "Torso",
+        accessory_type: "Waist",
+    },
+    AccessorySlotSpec {
+        label: "Waist Front (WaistFrontAttachment)",
+        attachment_name: "WaistFrontAttachment",
+        r15_part: "LowerTorso",
+        r6_part: "Torso",
+        accessory_type: "Waist",
+    },
+    AccessorySlotSpec {
+        label: "Waist Back (WaistBackAttachment)",
+        attachment_name: "WaistBackAttachment",
+        r15_part: "LowerTorso",
+        r6_part: "Torso",
+        accessory_type: "Waist",
+    },
+    AccessorySlotSpec {
+        label: "Left Shoulder (LeftShoulderAttachment)",
+        attachment_name: "LeftShoulderAttachment",
+        r15_part: "LeftUpperArm",
+        r6_part: "Left Arm",
+        accessory_type: "Shoulder",
+    },
+    AccessorySlotSpec {
+        label: "Right Shoulder (RightShoulderAttachment)",
+        attachment_name: "RightShoulderAttachment",
+        r15_part: "RightUpperArm",
+        r6_part: "Right Arm",
+        accessory_type: "Shoulder",
+    },
+    AccessorySlotSpec {
+        label: "Left Collar (LeftCollarAttachment)",
+        attachment_name: "LeftCollarAttachment",
+        r15_part: "UpperTorso",
+        r6_part: "Torso",
+        accessory_type: "Shoulder",
+    },
+    AccessorySlotSpec {
+        label: "Right Collar (RightCollarAttachment)",
+        attachment_name: "RightCollarAttachment",
+        r15_part: "UpperTorso",
+        r6_part: "Torso",
+        accessory_type: "Shoulder",
+    },
 ];
 
 // ---------------------------------------------------------------------------
@@ -5631,7 +5734,7 @@ impl Editor {
             let resp = egui::Window::new("Accessory Fitter")
                 .id(egui::Id::new("rustudio_accessory_fitter"))
                 .open(&mut open)
-                .default_size(Vec2::new(360.0, 380.0))
+                .default_size(Vec2::new(380.0, 480.0))
                 .resizable(true)
                 .collapsible(true)
                 .show(ctx, |ui| self.accessory_fitter_panel_ui(ui));
@@ -7199,14 +7302,508 @@ impl Editor {
     }
 
     // -----------------------------------------------------------------------
-    // 3. Accessory Fitter
+    // 3. Accessory Fitter (3D Interactive Fitting + Conversion + WrapLayer)
     // -----------------------------------------------------------------------
 
-    fn accessory_fitter_panel_ui(&mut self, ui: &mut egui::Ui) {
-        self.sync_anim_selection();
+    /// Spawns a blocky R15 preview dummy in Workspace (standing at y = 3.0)
+    /// and binds it as the active rig for accessory fitting.
+    fn spawn_accessory_preview_dummy(&mut self, near_xz: Option<Vec3>) -> Option<Ref> {
+        let ws = self.game.doc.workspace()?;
+        let humanoid = InstanceBuilder::new("Humanoid").with_name("Humanoid");
+        let builder = rustudio_engine::rig::build_default(
+            "AccessoryDummy",
+            rustudio_engine::rig::RigType::R15,
+            &rustudio_engine::rig::BodyColors::default(),
+            &rustudio_engine::rig::Scales::default(),
+            humanoid,
+        );
+        let rig_r = self.game.doc.insert(ws, builder);
+        let shift = match near_xz {
+            Some(p) => Vec3::new(p.x, 3.0, p.z),
+            None => Vec3::new(0.0, 3.0, 0.0),
+        };
+        let mut updates = Vec::new();
+        let parts: Vec<Ref> = self
+            .game
+            .doc
+            .dom
+            .descendants_of(rig_r)
+            .filter(|i| rustudio_core::doc::is_a(&i.class, "BasePart"))
+            .map(|i| i.referent())
+            .collect();
+        for p in parts {
+            let mut xf = part_cframe(&self.game.doc, p);
+            xf.pos += shift;
+            updates.push((p, ustr("CFrame"), Variant::CFrame(xf.to_cframe())));
+        }
+        if !updates.is_empty() {
+            self.game.doc.set_props("Position Preview Dummy", updates, None);
+        }
+        self.ui.anim.rig_ref = Some(rig_r);
+        self.info("Spawned R15 AccessoryDummy rig for fitting preview.");
+        Some(rig_r)
+    }
 
-        // Find selected Accessory or first Accessory in Workspace
-        let selected_acc = self
+    /// Resolves `(body_part_ref, Option<body_attachment_ref>)` on `rig_r` for a given slot.
+    fn resolve_accessory_body_target(
+        &self,
+        rig_r: Ref,
+        slot: &AccessorySlotSpec,
+    ) -> Option<(Ref, Option<Ref>)> {
+        let body_part = self
+            .game
+            .doc
+            .find_named(rig_r, slot.r15_part)
+            .or_else(|| self.game.doc.find_named(rig_r, slot.r6_part))
+            .or_else(|| self.game.doc.find_named(rig_r, "Head"))?;
+        let body_att = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(body_part)
+            .and_then(|bp| {
+                bp.children().iter().copied().find(|&c| {
+                    self.game.doc.dom.get_by_ref(c).is_some_and(|ci| {
+                        ci.class == "Attachment" && ci.name == slot.attachment_name
+                    })
+                })
+            });
+        Some((body_part, body_att))
+    }
+
+    /// Finds `(handle_att_ref, body_part_ref, c0, c1, weld_ref)` for an attached Accessory's Handle.
+    fn find_accessory_binding(
+        &self,
+        acc_r: Ref,
+        handle_r: Ref,
+    ) -> Option<(Option<Ref>, Ref, Xform, Xform, Option<Ref>)> {
+        let ident = Xform {
+            pos: Vec3::ZERO,
+            rot: Mat3::IDENTITY,
+        };
+        let handle_inst = self.game.doc.dom.get_by_ref(handle_r)?;
+        let handle_kids: Vec<Ref> = handle_inst.children().to_vec();
+
+        // Check existing AccessoryWeld first
+        let weld_r = handle_kids.iter().copied().find(|&c| {
+            self.game.doc.dom.get_by_ref(c).is_some_and(|i| {
+                i.name == "AccessoryWeld" && rustudio_core::doc::is_a(&i.class, "JointInstance")
+            })
+        });
+        if let Some(wr) = weld_r {
+            let p0 = match self.game.doc.prop(wr, "Part0") {
+                Some(Variant::Ref(r)) if r.is_some() => Some(r),
+                _ => None,
+            };
+            let p1 = match self.game.doc.prop(wr, "Part1") {
+                Some(Variant::Ref(r)) if r.is_some() => Some(r),
+                _ => None,
+            };
+            let (body_part, c0_key, c1_key) = if p0 == Some(handle_r) {
+                (p1, "C0", "C1")
+            } else if p1 == Some(handle_r) {
+                (p0, "C1", "C0")
+            } else {
+                (None, "C0", "C1")
+            };
+            if let Some(bp) = body_part.filter(|&r| self.game.doc.exists(r)) {
+                let c0 = match self.game.doc.prop(wr, c0_key) {
+                    Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+                    _ => ident,
+                };
+                let c1 = match self.game.doc.prop(wr, c1_key) {
+                    Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+                    _ => ident,
+                };
+                // Match handle attachment by name against body part's attachments
+                let handle_att = handle_kids
+                    .iter()
+                    .copied()
+                    .find(|&a| {
+                        self.game.doc.dom.get_by_ref(a).is_some_and(|ai| {
+                            ai.class == "Attachment"
+                                && self.game.doc.dom.get_by_ref(bp).is_some_and(|bpi| {
+                                    bpi.children().iter().any(|&bc| {
+                                        self.game.doc.dom.get_by_ref(bc).is_some_and(|bci| {
+                                            bci.class == "Attachment" && bci.name == ai.name
+                                        })
+                                    })
+                                })
+                        })
+                    })
+                    .or_else(|| {
+                        handle_kids.iter().copied().find(|&a| {
+                            self.game.doc.class_of(a).as_deref() == Some("Attachment")
+                        })
+                    });
+                return Some((handle_att, bp, c0, c1, Some(wr)));
+            }
+        }
+
+        // Fall back to matching Attachment names between Handle and parent rig Model
+        let rig_r = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(acc_r)
+            .map(|i| i.parent())
+            .filter(|&p| {
+                p.is_some() && self.game.doc.class_of(p).as_deref() == Some("Model")
+            })
+            .or(self.ui.anim.rig_ref)?;
+
+        let body_parts: Vec<Ref> = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(rig_r)?
+            .children()
+            .iter()
+            .copied()
+            .filter(|&c| {
+                c != handle_r
+                    && self
+                        .game
+                        .doc
+                        .class_of(c)
+                        .is_some_and(|cl| rustudio_core::doc::is_a(&cl, "BasePart"))
+            })
+            .collect();
+
+        for &ha in &handle_kids {
+            let Some(hi) = self.game.doc.dom.get_by_ref(ha) else {
+                continue;
+            };
+            if hi.class != "Attachment" {
+                continue;
+            }
+            let att_name = hi.name.as_str();
+            for &bp in &body_parts {
+                let Some(bpi) = self.game.doc.dom.get_by_ref(bp) else {
+                    continue;
+                };
+                if let Some(&ba) = bpi.children().iter().find(|&&c| {
+                    self.game
+                        .doc
+                        .dom
+                        .get_by_ref(c)
+                        .is_some_and(|ci| ci.class == "Attachment" && ci.name == att_name)
+                }) {
+                    let c0 = part_cframe(&self.game.doc, ha);
+                    let c1 = part_cframe(&self.game.doc, ba);
+                    return Some((Some(ha), bp, c0, c1, None));
+                }
+            }
+        }
+        None
+    }
+
+    /// Attaches and welds `acc_r` onto `rig_r` at the chosen `slot_idx`,
+    /// creating/updating the matching `Attachment` and `AccessoryWeld`, positioning `Handle`,
+    /// and selecting `Handle` with Move gizmo ready.
+    fn attach_and_weld_accessory(&mut self, acc_r: Ref, rig_r: Ref, slot_idx: usize) {
+        let Some(handle_r) = self.game.doc.find_named(acc_r, "Handle") else {
+            return;
+        };
+        let slot = ACCESSORY_ATTACH_TARGETS[slot_idx.min(ACCESSORY_ATTACH_TARGETS.len() - 1)];
+        let ident = Xform {
+            pos: Vec3::ZERO,
+            rot: Mat3::IDENTITY,
+        };
+
+        // Ensure matching Attachment exists inside Handle
+        let handle_att = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(handle_r)
+            .and_then(|hi| {
+                hi.children().iter().copied().find(|&c| {
+                    self.game.doc.dom.get_by_ref(c).is_some_and(|ci| {
+                        ci.class == "Attachment" && ci.name == slot.attachment_name
+                    })
+                })
+            })
+            .unwrap_or_else(|| {
+                self.game.doc.insert(
+                    handle_r,
+                    InstanceBuilder::new("Attachment")
+                        .with_name(slot.attachment_name)
+                        .with_property("CFrame", Variant::CFrame(ident.to_cframe())),
+                )
+            });
+
+        // Set AccessoryType enum on Accessory
+        if let Some(ty_val) =
+            rustudio_core::doc::enum_item_value("AccessoryType", slot.accessory_type)
+        {
+            self.game.doc.set_props(
+                "Set AccessoryType",
+                vec![(
+                    acc_r,
+                    ustr("AccessoryType"),
+                    Variant::Enum(Enum::from_u32(ty_val)),
+                )],
+                None,
+            );
+        }
+
+        // Reparent Accessory into the target rig if not already a child
+        let cur_parent = self.game.doc.dom.get_by_ref(acc_r).map(|i| i.parent());
+        if cur_parent != Some(rig_r) {
+            self.game.doc.reparent(&[acc_r], rig_r);
+        }
+
+        // Resolve target body part & body Attachment (create body Attachment if missing on custom rig)
+        if let Some((body_part, existing_body_att)) =
+            self.resolve_accessory_body_target(rig_r, &slot)
+        {
+            let body_att = existing_body_att.unwrap_or_else(|| {
+                let default_off = if slot.attachment_name.contains("Hat")
+                    || slot.attachment_name.contains("Hair")
+                {
+                    Vec3::new(0.0, 0.6, 0.0)
+                } else {
+                    Vec3::ZERO
+                };
+                self.game.doc.insert(
+                    body_part,
+                    InstanceBuilder::new("Attachment")
+                        .with_name(slot.attachment_name)
+                        .with_property(
+                            "CFrame",
+                            Variant::CFrame(
+                                Xform {
+                                    pos: default_off,
+                                    rot: Mat3::IDENTITY,
+                                }
+                                .to_cframe(),
+                            ),
+                        ),
+                )
+            });
+
+            let c0 = part_cframe(&self.game.doc, handle_att);
+            let c1 = part_cframe(&self.game.doc, body_att);
+            let body_cf = part_cframe(&self.game.doc, body_part);
+            let placed = rustudio_core::math::cf_mul(
+                &rustudio_core::math::cf_mul(&body_cf, &c1),
+                &c0.inverse(),
+            );
+
+            // Create or update AccessoryWeld inside Handle
+            let existing_weld = self.game.doc.find_named(handle_r, "AccessoryWeld");
+            if let Some(wr) = existing_weld {
+                self.game.doc.set_props(
+                    "Attach Accessory",
+                    vec![
+                        (handle_r, ustr("CFrame"), Variant::CFrame(placed.to_cframe())),
+                        (acc_r, ustr("AttachmentPoint"), Variant::CFrame(c0.to_cframe())),
+                        (wr, ustr("Part0"), Variant::Ref(handle_r)),
+                        (wr, ustr("Part1"), Variant::Ref(body_part)),
+                        (wr, ustr("C0"), Variant::CFrame(c0.to_cframe())),
+                        (wr, ustr("C1"), Variant::CFrame(c1.to_cframe())),
+                    ],
+                    None,
+                );
+            } else {
+                self.game.doc.set_props(
+                    "Attach Accessory",
+                    vec![
+                        (handle_r, ustr("CFrame"), Variant::CFrame(placed.to_cframe())),
+                        (acc_r, ustr("AttachmentPoint"), Variant::CFrame(c0.to_cframe())),
+                    ],
+                    None,
+                );
+                self.game.doc.insert(
+                    handle_r,
+                    InstanceBuilder::new("Weld")
+                        .with_name("AccessoryWeld")
+                        .with_property("Part0", Variant::Ref(handle_r))
+                        .with_property("Part1", Variant::Ref(body_part))
+                        .with_property("C0", Variant::CFrame(c0.to_cframe()))
+                        .with_property("C1", Variant::CFrame(c1.to_cframe())),
+                );
+            }
+        }
+
+        self.game.doc.selection = vec![handle_r];
+        if matches!(self.tool, crate::app::Tool::None | crate::app::Tool::Select) {
+            self.tool = crate::app::Tool::Move;
+        }
+    }
+
+    /// One-click conversion of a selected `MeshPart` / `Part` into a proper `Accessory`
+    /// with `Handle`, matching `Attachment`, and `AccessoryWeld` on the target rig
+    /// (spawning an R15 preview dummy automatically if no rig is active).
+    fn convert_part_to_accessory(
+        &mut self,
+        part_r: Ref,
+        slot_idx: usize,
+        clone_part: bool,
+    ) -> Option<Ref> {
+        let part_pos = part_cframe(&self.game.doc, part_r).pos;
+        let rig_r = match self.ui.anim.rig_ref {
+            Some(r) if self.game.doc.exists(r) => r,
+            _ => self.spawn_accessory_preview_dummy(Some(part_pos))?,
+        };
+        let slot = ACCESSORY_ATTACH_TARGETS[slot_idx.min(ACCESSORY_ATTACH_TARGETS.len() - 1)];
+        let orig_name = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(part_r)
+            .map(|i| i.name.clone())
+            .unwrap_or_else(|| "Accessory".into());
+        let acc_name = if matches!(orig_name.as_str(), "Part" | "MeshPart" | "Handle") {
+            format!("{}Accessory", slot.accessory_type)
+        } else {
+            orig_name
+        };
+
+        let mut acc_builder = InstanceBuilder::new("Accessory").with_name(acc_name.clone());
+        if let Some(ty_val) =
+            rustudio_core::doc::enum_item_value("AccessoryType", slot.accessory_type)
+        {
+            acc_builder =
+                acc_builder.with_property("AccessoryType", Variant::Enum(Enum::from_u32(ty_val)));
+        }
+        let acc_r = self.game.doc.insert(rig_r, acc_builder);
+
+        let handle_r = if clone_part {
+            let dupes = self.game.doc.duplicate(&[part_r]);
+            let Some(&cloned) = dupes.first() else {
+                return Some(acc_r);
+            };
+            self.game.doc.reparent(&[cloned], acc_r);
+            cloned
+        } else {
+            self.game.doc.reparent(&[part_r], acc_r);
+            part_r
+        };
+
+        self.game.doc.rename(handle_r, "Handle");
+        self.game.doc.set_props(
+            "Prepare Accessory Handle",
+            vec![
+                (handle_r, ustr("CanCollide"), Variant::Bool(false)),
+                (handle_r, ustr("Anchored"), Variant::Bool(false)),
+            ],
+            None,
+        );
+
+        self.attach_and_weld_accessory(acc_r, rig_r, slot_idx);
+        self.info(format!(
+            "Converted '{acc_name}' to Accessory ({}) and attached to rig.",
+            slot.attachment_name
+        ));
+        Some(acc_r)
+    }
+
+    /// Called by the 3D viewport when a Handle is moved/rotated/scaled with 3D gizmos
+    /// so `Attachment.CFrame`, `AccessoryWeld.C0`, and `Accessory.AttachmentPoint` stay live-synced.
+    pub(crate) fn sync_accessory_from_handle_live(&mut self, moved_parts: &[Ref]) {
+        for &hr in moved_parts {
+            let Some((acc_r, is_handle)) = self.game.doc.dom.get_by_ref(hr).map(|hi| {
+                let parent = hi.parent();
+                let is_acc = parent.is_some()
+                    && self.game.doc.class_of(parent).as_deref() == Some("Accessory");
+                (parent, is_acc && hi.name == "Handle")
+            }) else {
+                continue;
+            };
+            if !is_handle {
+                continue;
+            }
+            let Some((handle_att, body_part, _old_c0, c1, weld_r)) =
+                self.find_accessory_binding(acc_r, hr)
+            else {
+                continue;
+            };
+            let handle_cf = part_cframe(&self.game.doc, hr);
+            let body_cf = part_cframe(&self.game.doc, body_part);
+            let att_world = rustudio_core::math::cf_mul(&body_cf, &c1);
+            let new_c0 = rustudio_core::math::cf_mul(
+                &rustudio_core::math::cf_inv(&handle_cf),
+                &att_world,
+            );
+            let new_c0_val = Variant::CFrame(new_c0.to_cframe());
+
+            if let Some(ha) = handle_att {
+                self.game
+                    .doc
+                    .set_prop_live(ha, ustr("CFrame"), new_c0_val.clone());
+            }
+            self.game
+                .doc
+                .set_prop_live(acc_r, ustr("AttachmentPoint"), new_c0_val.clone());
+            if let Some(wr) = weld_r {
+                let p0 = match self.game.doc.prop(wr, "Part0") {
+                    Some(Variant::Ref(r)) => Some(r),
+                    _ => None,
+                };
+                let key = if p0 == Some(hr) { ustr("C0") } else { ustr("C1") };
+                self.game.doc.set_prop_live(wr, key, new_c0_val);
+            }
+        }
+    }
+
+    /// Called by the 3D viewport when an Accessory Handle's `Attachment` is dragged directly
+    /// with 3D Move/Rotate gizmos so `Handle.CFrame`, `AccessoryWeld`, and `AttachmentPoint` update live.
+    pub(crate) fn sync_accessory_from_attachment_live(&mut self, att_r: Ref) {
+        let Some(handle_r) = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(att_r)
+            .map(|i| i.parent())
+            .filter(|&p| p.is_some())
+        else {
+            return;
+        };
+        let Some((acc_r, is_handle)) = self.game.doc.dom.get_by_ref(handle_r).map(|hi| {
+            let parent = hi.parent();
+            let is_acc = parent.is_some()
+                && self.game.doc.class_of(parent).as_deref() == Some("Accessory");
+            (parent, is_acc && hi.name == "Handle")
+        }) else {
+            return;
+        };
+        if !is_handle {
+            return;
+        }
+        let Some((_ha, body_part, _old_c0, c1, weld_r)) =
+            self.find_accessory_binding(acc_r, handle_r)
+        else {
+            return;
+        };
+        let new_c0 = part_cframe(&self.game.doc, att_r);
+        let body_cf = part_cframe(&self.game.doc, body_part);
+        let placed = rustudio_core::math::cf_mul(
+            &rustudio_core::math::cf_mul(&body_cf, &c1),
+            &new_c0.inverse(),
+        );
+        self.game
+            .doc
+            .set_prop_live(handle_r, ustr("CFrame"), Variant::CFrame(placed.to_cframe()));
+        self.game
+            .doc
+            .set_prop_live(acc_r, ustr("AttachmentPoint"), Variant::CFrame(new_c0.to_cframe()));
+        if let Some(wr) = weld_r {
+            let p0 = match self.game.doc.prop(wr, "Part0") {
+                Some(Variant::Ref(r)) => Some(r),
+                _ => None,
+            };
+            let key = if p0 == Some(handle_r) { ustr("C0") } else { ustr("C1") };
+            self.game
+                .doc
+                .set_prop_live(wr, key, Variant::CFrame(new_c0.to_cframe()));
+        }
+    }
+
+    /// World position and name of the active Accessory's attachment point for 3D viewport overlay.
+    pub(crate) fn active_accessory_attachment_world_pos(&self) -> Option<(Vec3, String)> {
+        let acc_r = self
             .game
             .doc
             .selection
@@ -7218,171 +7815,679 @@ impl Editor {
                     if self.game.doc.class_of(cur).as_deref() == Some("Accessory") {
                         return Some(cur);
                     }
-                    cur = self.game.doc.dom.get_by_ref(cur).map(|i| i.parent()).unwrap_or(Ref::none());
+                    cur = self
+                        .game
+                        .doc
+                        .dom
+                        .get_by_ref(cur)
+                        .map(|i| i.parent())
+                        .unwrap_or(Ref::none());
                 }
                 None
-            })
-            .or_else(|| {
-                let ws = self.game.doc.workspace()?;
-                self.game
+            })?;
+        let handle_r = self.game.doc.find_named(acc_r, "Handle")?;
+        let handle_cf = part_cframe(&self.game.doc, handle_r);
+        let handle_att = self.game.doc.dom.get_by_ref(handle_r).and_then(|hi| {
+            hi.children()
+                .iter()
+                .copied()
+                .find(|&c| self.game.doc.class_of(c).as_deref() == Some("Attachment"))
+        });
+        let (local_cf, label) = if let Some(att_r) = handle_att {
+            let name = self
+                .game
+                .doc
+                .dom
+                .get_by_ref(att_r)
+                .map(|i| i.name.clone())
+                .unwrap_or_else(|| "Attachment".into());
+            (part_cframe(&self.game.doc, att_r), name)
+        } else {
+            let ap = match self.game.doc.prop(acc_r, "AttachmentPoint") {
+                Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+                _ => Xform {
+                    pos: Vec3::ZERO,
+                    rot: Mat3::IDENTITY,
+                },
+            };
+            (ap, "AttachmentPoint".into())
+        };
+        let world = rustudio_core::math::cf_mul(&handle_cf, &local_cf);
+        Some((world.pos, label))
+    }
+
+    fn accessory_fitter_panel_ui(&mut self, ui: &mut egui::Ui) {
+        self.sync_anim_selection();
+
+        egui::ScrollArea::vertical()
+            .scroll_source(anim_scroll_source())
+            .show(ui, |ui| {
+                // --- 1. Target Rig Bar ---
+                let rig_name = self
+                    .ui
+                    .anim
+                    .rig_ref
+                    .and_then(|r| self.game.doc.dom.get_by_ref(r))
+                    .map(|i| i.name.clone());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Target Rig:").strong());
+                    ui.label(
+                        RichText::new(rig_name.as_deref().unwrap_or("None (auto-spawns R15)"))
+                            .color(if rig_name.is_some() {
+                                anim_pal().accent
+                            } else {
+                                anim_pal().text_dim
+                            }),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("+ R15 Dummy").clicked() {
+                            let near = self
+                                .game
+                                .doc
+                                .selection
+                                .first()
+                                .copied()
+                                .filter(|&r| {
+                                    self.game
+                                        .doc
+                                        .class_of(r)
+                                        .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))
+                                })
+                                .map(|r| part_cframe(&self.game.doc, r).pos + Vec3::new(3.0, 0.0, 0.0));
+                            self.spawn_accessory_preview_dummy(near);
+                        }
+                    });
+                });
+
+                // --- 2. Slot Selector ---
+                let slot_idx = self
+                    .ui
+                    .anim
+                    .accessory_target_part
+                    .min(ACCESSORY_ATTACH_TARGETS.len() - 1);
+                self.ui.anim.accessory_target_part = slot_idx;
+                ui.horizontal(|ui| {
+                    ui.label("Slot:");
+                    egui::ComboBox::from_id_salt("acc_attach_combo")
+                        .width(235.0)
+                        .selected_text(ACCESSORY_ATTACH_TARGETS[slot_idx].label)
+                        .show_ui(ui, |ui| {
+                            for (idx, spec) in ACCESSORY_ATTACH_TARGETS.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut self.ui.anim.accessory_target_part,
+                                    idx,
+                                    spec.label,
+                                );
+                            }
+                        });
+                });
+
+                // --- 3. One-Click MeshPart / Part -> Accessory Conversion ---
+                let convertible_part = self.game.doc.selection.iter().copied().find(|&sel| {
+                    let is_bp = self
+                        .game
+                        .doc
+                        .class_of(sel)
+                        .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"));
+                    if !is_bp {
+                        return false;
+                    }
+                    // Exclude parts already inside an Accessory or direct limbs of the active rig
+                    let mut cur = sel;
+                    while cur.is_some() {
+                        if self.game.doc.class_of(cur).as_deref() == Some("Accessory") {
+                            return false;
+                        }
+                        if Some(cur) == self.ui.anim.rig_ref {
+                            return false;
+                        }
+                        cur = self
+                            .game
+                            .doc
+                            .dom
+                            .get_by_ref(cur)
+                            .map(|i| i.parent())
+                            .unwrap_or(Ref::none());
+                    }
+                    true
+                });
+
+                if let Some(part_r) = convertible_part {
+                    let part_name = self
+                        .game
+                        .doc
+                        .dom
+                        .get_by_ref(part_r)
+                        .map(|i| i.name.clone())
+                        .unwrap_or_else(|| "Part".into());
+                    let part_class = self
+                        .game
+                        .doc
+                        .class_of(part_r)
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "Part".into());
+                    ui.separator();
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Convert {part_class} '{part_name}' to Accessory"
+                            ))
+                            .strong(),
+                        );
+                        ui.checkbox(
+                            &mut self.ui.anim.accessory_clone_on_convert,
+                            "Clone part (keep original in Workspace)",
+                        );
+                        if ui
+                            .button(format!(
+                                "Convert & Fit to {}",
+                                ACCESSORY_ATTACH_TARGETS[self.ui.anim.accessory_target_part]
+                                    .attachment_name
+                            ))
+                            .clicked()
+                        {
+                            let idx = self.ui.anim.accessory_target_part;
+                            let clone_it = self.ui.anim.accessory_clone_on_convert;
+                            self.convert_part_to_accessory(part_r, idx, clone_it);
+                        }
+                    });
+                }
+
+                // --- 4. Find Active Accessory ---
+                let selected_acc = self
+                    .game
+                    .doc
+                    .selection
+                    .iter()
+                    .copied()
+                    .find_map(|sel| {
+                        let mut cur = sel;
+                        while cur.is_some() {
+                            if self.game.doc.class_of(cur).as_deref() == Some("Accessory") {
+                                return Some(cur);
+                            }
+                            cur = self
+                                .game
+                                .doc
+                                .dom
+                                .get_by_ref(cur)
+                                .map(|i| i.parent())
+                                .unwrap_or(Ref::none());
+                        }
+                        None
+                    })
+                    .or_else(|| {
+                        let ws = self.game.doc.workspace()?;
+                        self.game
+                            .doc
+                            .dom
+                            .descendants_of(ws)
+                            .find(|i| i.class == "Accessory")
+                            .map(|i| i.referent())
+                    });
+
+                let Some(acc_r) = selected_acc else {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(
+                            "Select a MeshPart/Part above to convert it into an Accessory, or select an existing Accessory to fit it.",
+                        )
+                        .color(anim_pal().text_dim),
+                    );
+                    return;
+                };
+
+                let acc_name = self
+                    .game
                     .doc
                     .dom
-                    .descendants_of(ws)
-                    .find(|i| i.class == "Accessory")
-                    .map(|i| i.referent())
-            });
+                    .get_by_ref(acc_r)
+                    .map(|i| i.name.clone())
+                    .unwrap_or_else(|| "Accessory".into());
+                let handle_r = self.game.doc.find_named(acc_r, "Handle");
 
-        let Some(acc_r) = selected_acc else {
-            ui.label(
-                RichText::new("No Accessory selected or found in Workspace. Select an Accessory to inspect or fit it.")
-                    .color(anim_pal().text_dim),
-            );
-            return;
-        };
-
-        let acc_name = self
-            .game
-            .doc
-            .dom
-            .get_by_ref(acc_r)
-            .map(|i| i.name.clone())
-            .unwrap_or_else(|| "Accessory".into());
-        let handle_r = self.game.doc.find_named(acc_r, "Handle");
-
-        ui.label(RichText::new(format!("Accessory: {acc_name}")).strong());
-        ui.label(
-            RichText::new(if handle_r.is_some() {
-                "Handle: Found"
-            } else {
-                "Handle: Missing (required for fitting)"
-            })
-            .color(if handle_r.is_some() { anim_pal().text_dim } else { anim_pal().warning }),
-        );
-
-        ui.separator();
-
-        // Attach to character
-        ui.horizontal(|ui| {
-            ui.label("Attach Point:");
-            egui::ComboBox::from_id_salt("acc_attach_combo")
-                .selected_text(ACCESSORY_ATTACH_TARGETS[self.ui.anim.accessory_target_part].0)
-                .show_ui(ui, |ui| {
-                    for (idx, (label, _)) in ACCESSORY_ATTACH_TARGETS.iter().enumerate() {
-                        ui.selectable_value(&mut self.ui.anim.accessory_target_part, idx, *label);
-                    }
-                });
-        });
-
-        let can_attach = self.ui.anim.rig_ref.is_some() && handle_r.is_some();
-        if ui
-            .add_enabled(can_attach, egui::Button::new("Attach to Active Character"))
-            .clicked()
-        {
-            if let (Some(rig_r), Some(hr)) = (self.ui.anim.rig_ref, handle_r) {
-                let attach_name = ACCESSORY_ATTACH_TARGETS[self.ui.anim.accessory_target_part].1;
-                // Ensure Attachment exists inside Handle
-                let existing = self.game.doc.find_named(hr, attach_name);
-                if existing.is_none() {
-                    self.game.doc.insert(
-                        hr,
-                        InstanceBuilder::new("Attachment").with_name(attach_name),
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Accessory: {acc_name}")).strong());
+                    ui.label(
+                        RichText::new(if handle_r.is_some() {
+                            "[Handle OK]"
+                        } else {
+                            "[Missing Handle]"
+                        })
+                        .color(if handle_r.is_some() {
+                            anim_pal().accent
+                        } else {
+                            anim_pal().warning
+                        })
+                        .small(),
                     );
-                }
-                // Reparent Accessory into the character rig if not already a child
-                let cur_parent = self.game.doc.dom.get_by_ref(acc_r).map(|i| i.parent());
-                if cur_parent != Some(rig_r) {
-                    self.game.doc.reparent(&[acc_r], rig_r);
-                }
-                // Position Handle on the matching character part
-                let target_part = if attach_name.contains("Hat")
-                    || attach_name.contains("Hair")
-                    || attach_name.contains("Face")
+                });
+
+                // Attach / Re-Weld to active rig (or spawn dummy)
+                if ui
+                    .add_enabled(
+                        handle_r.is_some(),
+                        egui::Button::new("Attach & Weld to Rig"),
+                    )
+                    .clicked()
                 {
-                    self.game.doc.find_named(rig_r, "Head")
+                    let idx = self.ui.anim.accessory_target_part;
+                    let rig_r = match self.ui.anim.rig_ref {
+                        Some(r) if self.game.doc.exists(r) => Some(r),
+                        _ => self.spawn_accessory_preview_dummy(None),
+                    };
+                    if let Some(rig_r) = rig_r {
+                        self.attach_and_weld_accessory(acc_r, rig_r, idx);
+                        let att = ACCESSORY_ATTACH_TARGETS[idx].attachment_name;
+                        self.info(format!("Attached & welded '{acc_name}' ({att})."));
+                    }
+                }
+
+                // --- 5. Live 3D Viewport Gizmo Integration ---
+                let binding = handle_r.and_then(|hr| self.find_accessory_binding(acc_r, hr));
+                let handle_att = binding.as_ref().and_then(|b| b.0).or_else(|| {
+                    handle_r.and_then(|hr| {
+                        self.game.doc.dom.get_by_ref(hr).and_then(|hi| {
+                            hi.children().iter().copied().find(|&c| {
+                                self.game.doc.class_of(c).as_deref() == Some("Attachment")
+                            })
+                        })
+                    })
+                });
+
+                if let Some(hr) = handle_r {
+                    ui.separator();
+                    ui.label(RichText::new("3D Viewport Gizmo Target").strong());
+                    ui.horizontal(|ui| {
+                        let handle_sel = self.game.doc.selection == vec![hr];
+                        if ui.selectable_label(handle_sel, "Select Handle").clicked() {
+                            self.game.doc.selection = vec![hr];
+                            if matches!(
+                                self.tool,
+                                crate::app::Tool::None | crate::app::Tool::Select
+                            ) {
+                                self.tool = crate::app::Tool::Move;
+                            }
+                        }
+                        if let Some(att_r) = handle_att {
+                            let att_sel = self.game.doc.selection == vec![att_r];
+                            if ui.selectable_label(att_sel, "Select Attachment").clicked() {
+                                self.game.doc.selection = vec![att_r];
+                                if !matches!(
+                                    self.tool,
+                                    crate::app::Tool::Move | crate::app::Tool::Rotate
+                                ) {
+                                    self.tool = crate::app::Tool::Move;
+                                }
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Gizmo:");
+                        for (lbl, t) in [
+                            ("Move", crate::app::Tool::Move),
+                            ("Rotate", crate::app::Tool::Rotate),
+                            ("Scale", crate::app::Tool::Scale),
+                        ] {
+                            if ui.selectable_label(self.tool == t, lbl).clicked() {
+                                self.tool = t;
+                                if t == crate::app::Tool::Scale
+                                    && self.game.doc.selection != vec![hr]
+                                {
+                                    self.game.doc.selection = vec![hr];
+                                }
+                            }
+                        }
+                    });
+                }
+
+                // --- 6. Live Offset, Rotation & Handle Size Sliders ---
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Attachment Offset & Handle Scale").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Reset Offset").clicked() {
+                            let ident_cf = Variant::CFrame(
+                                Xform {
+                                    pos: Vec3::ZERO,
+                                    rot: Mat3::IDENTITY,
+                                }
+                                .to_cframe(),
+                            );
+                            let mut changes =
+                                vec![(acc_r, ustr("AttachmentPoint"), ident_cf.clone())];
+                            if let Some(att_r) = handle_att {
+                                changes.push((att_r, ustr("CFrame"), ident_cf.clone()));
+                            }
+                            if let Some((_, bp, _, c1, weld_r)) = binding {
+                                if let Some(wr) = weld_r {
+                                    changes.push((wr, ustr("C0"), ident_cf));
+                                }
+                                if let Some(hr) = handle_r {
+                                    let placed = rustudio_core::math::cf_mul(
+                                        &part_cframe(&self.game.doc, bp),
+                                        &c1,
+                                    );
+                                    changes.push((
+                                        hr,
+                                        ustr("CFrame"),
+                                        Variant::CFrame(placed.to_cframe()),
+                                    ));
+                                }
+                            }
+                            self.game.doc.set_props("Reset Accessory Offset", changes, None);
+                        }
+                    });
+                });
+
+                let ap = if let Some(att_r) = handle_att {
+                    part_cframe(&self.game.doc, att_r)
                 } else {
-                    self.game
-                        .doc
-                        .find_named(rig_r, "UpperTorso")
-                        .or_else(|| self.game.doc.find_named(rig_r, "Torso"))
-                };
-                if let Some(tp) = target_part {
-                    let tp_xf = part_cframe(&self.game.doc, tp);
-                    let ap_xf = match self.game.doc.prop(acc_r, "AttachmentPoint") {
+                    match self.game.doc.prop(acc_r, "AttachmentPoint") {
                         Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
                         _ => Xform {
                             pos: Vec3::ZERO,
                             rot: Mat3::IDENTITY,
                         },
-                    };
-                    let placed = Xform {
-                        pos: tp_xf.apply(-ap_xf.pos),
-                        rot: tp_xf.rot * ap_xf.rot.transpose(),
-                    };
+                    }
+                };
+                let mut pos = ap.pos;
+                let mut rot_deg = ap.orientation_deg();
+                let mut changed_cf = false;
+
+                egui::Grid::new("acc_fit_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Offset X");
+                        changed_cf |= ui
+                            .add(egui::Slider::new(&mut pos.x, -4.0..=4.0).fixed_decimals(2))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Offset Y");
+                        changed_cf |= ui
+                            .add(egui::Slider::new(&mut pos.y, -4.0..=4.0).fixed_decimals(2))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Offset Z");
+                        changed_cf |= ui
+                            .add(egui::Slider::new(&mut pos.z, -4.0..=4.0).fixed_decimals(2))
+                            .changed();
+                        ui.end_row();
+
+                        ui.label("Rot X (°)");
+                        changed_cf |= ui
+                            .add(egui::Slider::new(&mut rot_deg.x, -180.0..=180.0).fixed_decimals(1))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Rot Y (°)");
+                        changed_cf |= ui
+                            .add(egui::Slider::new(&mut rot_deg.y, -180.0..=180.0).fixed_decimals(1))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Rot Z (°)");
+                        changed_cf |= ui
+                            .add(egui::Slider::new(&mut rot_deg.z, -180.0..=180.0).fixed_decimals(1))
+                            .changed();
+                        ui.end_row();
+                    });
+
+                if changed_cf {
+                    let new_c0 = Xform::from_orientation_deg(pos, rot_deg);
+                    let new_c0_val = Variant::CFrame(new_c0.to_cframe());
+                    let mut changes = vec![(acc_r, ustr("AttachmentPoint"), new_c0_val.clone())];
+                    if let Some(att_r) = handle_att {
+                        changes.push((att_r, ustr("CFrame"), new_c0_val.clone()));
+                    }
+                    if let Some((_, bp, _, c1, weld_r)) = binding {
+                        if let Some(wr) = weld_r {
+                            let p0 = match self.game.doc.prop(wr, "Part0") {
+                                Some(Variant::Ref(r)) => Some(r),
+                                _ => None,
+                            };
+                            let key = if p0 == handle_r { ustr("C0") } else { ustr("C1") };
+                            changes.push((wr, key, new_c0_val));
+                        }
+                        if let Some(hr) = handle_r {
+                            let body_cf = part_cframe(&self.game.doc, bp);
+                            let placed = rustudio_core::math::cf_mul(
+                                &rustudio_core::math::cf_mul(&body_cf, &c1),
+                                &new_c0.inverse(),
+                            );
+                            changes.push((hr, ustr("CFrame"), Variant::CFrame(placed.to_cframe())));
+                        }
+                    }
                     self.game.doc.set_props(
-                        "Attach Accessory",
-                        vec![(hr, ustr("CFrame"), Variant::CFrame(placed.to_cframe()))],
-                        None,
+                        "Edit Accessory Offset",
+                        changes,
+                        Some(format!("acc_ap:{acc_r:?}")),
                     );
                 }
-                self.info(format!("Attached '{acc_name}' to rig ({attach_name})."));
-            }
-        }
 
-        ui.separator();
-        ui.label(RichText::new("AttachmentPoint (AttachmentPos / AttachmentForward)").strong());
+                // Live Handle.Size sliders (synced with 3D Scale gizmo)
+                if let Some(hr) = handle_r {
+                    let mut sz = part_size(&self.game.doc, hr);
+                    let mut changed_sz = false;
+                    egui::Grid::new("acc_size_grid")
+                        .num_columns(2)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("Size X");
+                            changed_sz |= ui
+                                .add(egui::Slider::new(&mut sz.x, 0.05..=10.0).fixed_decimals(2))
+                                .changed();
+                            ui.end_row();
+                            ui.label("Size Y");
+                            changed_sz |= ui
+                                .add(egui::Slider::new(&mut sz.y, 0.05..=10.0).fixed_decimals(2))
+                                .changed();
+                            ui.end_row();
+                            ui.label("Size Z");
+                            changed_sz |= ui
+                                .add(egui::Slider::new(&mut sz.z, 0.05..=10.0).fixed_decimals(2))
+                                .changed();
+                            ui.end_row();
+                        });
+                    if changed_sz {
+                        self.game.doc.set_props(
+                            "Resize Accessory Handle",
+                            vec![(
+                                hr,
+                                ustr("Size"),
+                                Variant::Vector3(rustudio_core::math::rv3(sz)),
+                            )],
+                            Some(format!("acc_sz:{hr:?}")),
+                        );
+                    }
+                }
 
-        let mut ap = match self.game.doc.prop(acc_r, "AttachmentPoint") {
-            Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
-            _ => Xform {
-                pos: Vec3::ZERO,
-                rot: Mat3::IDENTITY,
-            },
-        };
-        let mut pos = ap.pos;
-        let mut fwd = -ap.rot.z_axis;
-        let mut changed_pos = false;
-        let mut changed_fwd = false;
+                // --- 7. Live WrapLayer / Layered Clothing Support ---
+                if let Some(hr) = handle_r {
+                    ui.separator();
+                    ui.label(RichText::new("Layered Clothing (WrapLayer)").strong());
+                    let wrap_r = self.game.doc.dom.get_by_ref(hr).and_then(|hi| {
+                        hi.children()
+                            .iter()
+                            .copied()
+                            .find(|&c| self.game.doc.class_of(c).as_deref() == Some("WrapLayer"))
+                    });
 
-        egui::Grid::new("acc_fit_grid")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("AttachmentPos X");
-                changed_pos |= ui.add(egui::Slider::new(&mut pos.x, -4.0..=4.0).fixed_decimals(2)).changed();
-                ui.end_row();
-                ui.label("AttachmentPos Y");
-                changed_pos |= ui.add(egui::Slider::new(&mut pos.y, -4.0..=4.0).fixed_decimals(2)).changed();
-                ui.end_row();
-                ui.label("AttachmentPos Z");
-                changed_pos |= ui.add(egui::Slider::new(&mut pos.z, -4.0..=4.0).fixed_decimals(2)).changed();
-                ui.end_row();
+                    if let Some(wr) = wrap_r {
+                        let mut enabled = !matches!(
+                            self.game.doc.prop(wr, "Enabled"),
+                            Some(Variant::Bool(false))
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut enabled, "Layered Clothing Enabled").changed() {
+                                self.game.doc.set_props(
+                                    "Toggle WrapLayer",
+                                    vec![(wr, ustr("Enabled"), Variant::Bool(enabled))],
+                                    None,
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Remove").clicked() {
+                                        self.game.doc.remove(&[wr]);
+                                    }
+                                },
+                            );
+                        });
 
-                ui.label("Forward X");
-                changed_fwd |= ui.add(egui::Slider::new(&mut fwd.x, -1.0..=1.0).fixed_decimals(2)).changed();
-                ui.end_row();
-                ui.label("Forward Y");
-                changed_fwd |= ui.add(egui::Slider::new(&mut fwd.y, -1.0..=1.0).fixed_decimals(2)).changed();
-                ui.end_row();
-                ui.label("Forward Z");
-                changed_fwd |= ui.add(egui::Slider::new(&mut fwd.z, -1.0..=1.0).fixed_decimals(2)).changed();
-                ui.end_row();
+                        let mut order = match self.game.doc.prop(wr, "Order") {
+                            Some(Variant::Int32(v)) => v,
+                            Some(Variant::Int64(v)) => v as i32,
+                            _ => 1,
+                        };
+                        let mut puff = match self.game.doc.prop(wr, "Puffiness") {
+                            Some(Variant::Float32(v)) => v,
+                            _ => 1.0,
+                        };
+                        let mut bind_xf = match self.game.doc.prop(wr, "BindOffset") {
+                            Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+                            _ => Xform {
+                                pos: Vec3::ZERO,
+                                rot: Mat3::IDENTITY,
+                            },
+                        };
+                        let mut cage_xf = match self.game.doc.prop(wr, "CageOrigin") {
+                            Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+                            _ => Xform {
+                                pos: Vec3::ZERO,
+                                rot: Mat3::IDENTITY,
+                            },
+                        };
+
+                        let mut changed_bind = false;
+                        let mut changed_cage = false;
+
+                        egui::Grid::new("acc_wrap_grid")
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label("Order");
+                                if ui
+                                    .add(egui::DragValue::new(&mut order).range(0..=100))
+                                    .changed()
+                                {
+                                    self.game.doc.set_props(
+                                        "Edit WrapLayer Order",
+                                        vec![(wr, ustr("Order"), Variant::Int32(order))],
+                                        Some(format!("acc_wrap_ord:{wr:?}")),
+                                    );
+                                }
+                                ui.end_row();
+
+                                ui.label("Puffiness");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut puff, -1.0..=2.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed()
+                                {
+                                    self.game.doc.set_props(
+                                        "Edit WrapLayer Puffiness",
+                                        vec![(wr, ustr("Puffiness"), Variant::Float32(puff))],
+                                        Some(format!("acc_wrap_puff:{wr:?}")),
+                                    );
+                                }
+                                ui.end_row();
+
+                                ui.label("BindOffset X");
+                                changed_bind |= ui
+                                    .add(
+                                        egui::Slider::new(&mut bind_xf.pos.x, -4.0..=4.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                                ui.label("BindOffset Y");
+                                changed_bind |= ui
+                                    .add(
+                                        egui::Slider::new(&mut bind_xf.pos.y, -4.0..=4.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                                ui.label("BindOffset Z");
+                                changed_bind |= ui
+                                    .add(
+                                        egui::Slider::new(&mut bind_xf.pos.z, -4.0..=4.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+
+                                ui.label("CageOrigin X");
+                                changed_cage |= ui
+                                    .add(
+                                        egui::Slider::new(&mut cage_xf.pos.x, -4.0..=4.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                                ui.label("CageOrigin Y");
+                                changed_cage |= ui
+                                    .add(
+                                        egui::Slider::new(&mut cage_xf.pos.y, -4.0..=4.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                                ui.label("CageOrigin Z");
+                                changed_cage |= ui
+                                    .add(
+                                        egui::Slider::new(&mut cage_xf.pos.z, -4.0..=4.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                            });
+
+                        if changed_bind {
+                            self.game.doc.set_props(
+                                "Edit WrapLayer BindOffset",
+                                vec![(
+                                    wr,
+                                    ustr("BindOffset"),
+                                    Variant::CFrame(bind_xf.to_cframe()),
+                                )],
+                                Some(format!("acc_wrap_bind:{wr:?}")),
+                            );
+                        }
+                        if changed_cage {
+                            self.game.doc.set_props(
+                                "Edit WrapLayer CageOrigin",
+                                vec![(
+                                    wr,
+                                    ustr("CageOrigin"),
+                                    Variant::CFrame(cage_xf.to_cframe()),
+                                )],
+                                Some(format!("acc_wrap_cage:{wr:?}")),
+                            );
+                        }
+                    } else if ui.button("+ Add WrapLayer (Layered Clothing)").clicked() {
+                        let ident = Xform {
+                            pos: Vec3::ZERO,
+                            rot: Mat3::IDENTITY,
+                        };
+                        self.game.doc.insert(
+                            hr,
+                            InstanceBuilder::new("WrapLayer")
+                                .with_name("WrapLayer")
+                                .with_property("Enabled", Variant::Bool(true))
+                                .with_property("Order", Variant::Int32(1))
+                                .with_property("Puffiness", Variant::Float32(1.0))
+                                .with_property("BindOffset", Variant::CFrame(ident.to_cframe()))
+                                .with_property("CageOrigin", Variant::CFrame(ident.to_cframe())),
+                        );
+                        self.info(format!("Added WrapLayer to '{acc_name}' Handle."));
+                    }
+                }
             });
-
-        if changed_pos || changed_fwd {
-            ap.pos = pos;
-            if changed_fwd && fwd.length_squared() > 1e-4 {
-                let back = -fwd.normalize();
-                let up_ref = if back.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
-                let right = up_ref.cross(back).normalize_or(Vec3::X);
-                let up = back.cross(right).normalize_or(Vec3::Y);
-                ap.rot = Mat3::from_cols(right, up, back);
-            }
-            self.game.doc.set_props(
-                "Edit AttachmentPoint",
-                vec![(acc_r, ustr("AttachmentPoint"), Variant::CFrame(ap.to_cframe()))],
-                Some(format!("acc_ap:{acc_r:?}")),
-            );
-        }
     }
 
     // -----------------------------------------------------------------------

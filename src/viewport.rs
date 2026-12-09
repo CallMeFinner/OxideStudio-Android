@@ -328,6 +328,15 @@ struct JointDragState {
 }
 
 #[derive(Debug, Clone)]
+struct AttachmentDragState {
+    att_r: Ref,
+    parent_xf: Xform,
+    start_local: Xform,
+    start_world: Xform,
+    current_local: Xform,
+}
+
+#[derive(Debug, Clone)]
 pub struct GizmoDrag {
     undo_parts: Option<Vec<(Ref, Xform, Vec3)>>,
     undo_pivots: Option<Vec<crate::part_drag::PivotSnapshot>>,
@@ -354,6 +363,8 @@ pub struct GizmoDrag {
     last_good: f32,
     /// Active Animation Editor joint-space drag (updates Motor6D.Transform + live FK).
     joint_drag: Option<JointDragState>,
+    /// Active Attachment gizmo drag (updates Attachment.CFrame + live Accessory sync).
+    attachment_drag: Option<AttachmentDragState>,
 }
 
 pub fn fly_boost_at(held: f32) -> f32 {
@@ -598,6 +609,13 @@ impl Editor {
     /// When the Animation Editor is open with an active rig, clicking a limb part of that rig
     /// selects the individual limb directly so it can be posed/animated with 3D gizmos.
     fn selection_target(&self, r: Ref) -> Ref {
+        if self.ui.anim.accessory_open {
+            if let Some(parent) = self.game.doc.dom.get_by_ref(r).map(|i| i.parent()) {
+                if parent.is_some() && self.game.doc.class_of(parent).as_deref() == Some("Accessory") {
+                    return r;
+                }
+            }
+        }
         if self.ui.anim.anim_open {
             if self.is_active_rig_part(r) {
                 return r;
@@ -636,9 +654,40 @@ impl Editor {
         target
     }
 
+    fn selected_single_attachment(&self) -> Option<(Ref, Xform, Xform)> {
+        if self.game.doc.selection.len() != 1 {
+            return None;
+        }
+        let att_r = self.game.doc.selection[0];
+        if self.game.doc.class_of(att_r).as_deref() != Some("Attachment") {
+            return None;
+        }
+        let parent_r = self.game.doc.dom.get_by_ref(att_r)?.parent();
+        let parent_xf = self.game.scene.get(parent_r)?.xf;
+        let local_xf = match self.game.doc.prop(att_r, "CFrame") {
+            Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+            _ => Xform {
+                pos: Vec3::ZERO,
+                rot: Mat3::IDENTITY,
+            },
+        };
+        Some((att_r, parent_xf, local_xf))
+    }
+
     fn gizmo_frame(&self) -> Option<(Vec3, Mat3, Vec3)> {
         let parts = self.selected_parts();
         if parts.is_empty() {
+            if matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Transform) {
+                if let Some((_, parent_xf, local_xf)) = self.selected_single_attachment() {
+                    let world = rustudio_core::math::cf_mul(&parent_xf, &local_xf);
+                    let rot = if self.game.local_space {
+                        world.rot
+                    } else {
+                        Mat3::IDENTITY
+                    };
+                    return Some((world.pos, rot, Vec3::splat(0.35)));
+                }
+            }
             return None;
         }
         if self.ui.anim.anim_open
@@ -723,6 +772,9 @@ impl Editor {
             return out;
         };
         let bounds = self.selection_bounds();
+        if tool == Tool::Scale && bounds.is_none() && self.selected_single_attachment().is_some() {
+            return out;
+        }
         // Scale handles always sit on the selection bounding-box faces (never floating on an offset pivot).
         if tool == Tool::Scale {
             if let Some((mn, mx)) = bounds {
@@ -937,6 +989,20 @@ impl Editor {
         } else {
             None
         };
+        let attachment_drag = if parts.is_empty() && matches!(handle.tool, Tool::Move | Tool::Rotate) {
+            self.selected_single_attachment().map(|(att_r, parent_xf, start_local)| {
+                let start_world = rustudio_core::math::cf_mul(&parent_xf, &start_local);
+                AttachmentDragState {
+                    att_r,
+                    parent_xf,
+                    start_local,
+                    start_world,
+                    current_local: start_local,
+                }
+            })
+        } else {
+            None
+        };
         let ray = self.game.cam.ray(rect, p);
         let view_dir = (self.game.cam.pos - origin).normalize_or(-self.game.cam.forward());
         let world_axis = if handle.tool == Tool::Rotate && handle.axis == 3 {
@@ -1002,6 +1068,7 @@ impl Editor {
             amount: 0.0,
             last_good: 0.0,
             joint_drag,
+            attachment_drag,
         });
     }
 
@@ -1089,6 +1156,37 @@ impl Editor {
             self.apply_live_joint_transform(jd.rig_r, jd.motor, new_xf);
             return;
         }
+        if let Some(ad) = drag.attachment_drag.clone() {
+            let new_world = match h.tool {
+                Tool::Rotate => {
+                    let r_world = Mat3::from_axis_angle(drag.world_axis, wanted.to_radians());
+                    Xform {
+                        pos: drag.origin + r_world * (ad.start_world.pos - drag.origin),
+                        rot: r_world * ad.start_world.rot,
+                    }
+                }
+                Tool::Move => Xform {
+                    pos: ad.start_world.pos + drag.world_axis * (h.sign * wanted),
+                    rot: ad.start_world.rot,
+                },
+                _ => ad.start_world,
+            };
+            let new_local = rustudio_core::math::cf_mul(
+                &rustudio_core::math::cf_inv(&ad.parent_xf),
+                &new_world,
+            );
+            drag.last_good = wanted;
+            if let Some(ad_mut) = drag.attachment_drag.as_mut() {
+                ad_mut.current_local = new_local;
+            }
+            self.game.doc.set_prop_live(
+                ad.att_r,
+                ustr("CFrame"),
+                Variant::CFrame(new_local.to_cframe()),
+            );
+            self.sync_accessory_from_attachment_live(ad.att_r);
+            return;
+        }
         let drag = drag.clone();
         let make = |d: f32| gizmo_updates(&drag, dir, d, symmetric, uniform);
         // Collisions: stop short of overlapping (TransformHandlesImplementation
@@ -1120,6 +1218,7 @@ impl Editor {
                     .set_prop_live(r, ustr("Size"), Variant::Vector3(rustudio_core::math::rv3(size)));
             }
         }
+        self.sync_accessory_from_handle_live(&part_refs);
     }
 
     pub(crate) fn duplicate_handle_drag(&mut self, map: &std::collections::HashMap<Ref, Ref>) {
@@ -1142,6 +1241,22 @@ impl Editor {
         if let Some(jd) = drag.joint_drag {
             if drag.amount.abs() > 1e-5 {
                 self.commit_joint_pose_edit(jd.rig_r, &jd.part1_name, jd.current_transform);
+            }
+            if let Some(rend) = self.game.renderer.as_mut() {
+                rend.invalidate_shadows();
+            }
+            self.game.lighting.refresh_lightgrid_now();
+            return;
+        }
+        if let Some(ad) = drag.attachment_drag {
+            if drag.amount.abs() > 1e-5 {
+                let old_cf = Some(Variant::CFrame(ad.start_local.to_cframe()));
+                let new_cf = Variant::CFrame(ad.current_local.to_cframe());
+                self.game.doc.record_props(
+                    "Edit Attachment",
+                    vec![(ad.att_r, ustr("CFrame"), old_cf, new_cf)],
+                );
+                self.sync_accessory_from_attachment_live(ad.att_r);
             }
             if let Some(rend) = self.game.renderer.as_mut() {
                 rend.invalidate_shadows();
@@ -1185,6 +1300,7 @@ impl Editor {
         changes.extend(crate::part_drag::pivot_changes(&self.game.doc, drag.undo_pivots.as_ref().unwrap_or(&drag.pivots)));
         let moved_parts: Vec<Ref> = drag.parts.iter().map(|(r, _, _)| *r).collect();
         self.game.doc.record_props(label, changes);
+        self.sync_accessory_from_handle_live(&moved_parts);
         if matches!(drag.handle.tool, Tool::Rotate | Tool::Move | Tool::Transform | Tool::Scale) {
             self.capture_3d_pose_for_parts(&moved_parts);
         }
@@ -2587,6 +2703,31 @@ impl Editor {
                     crate::studio_settings::color("Studio", "Select Color", DEFAULT_3D_SELECT_COLOR),
                 );
                 painter.circle_filled(c, 2.5, pal.text_on_accent);
+            }
+        }
+        if self.ui.anim.accessory_open && !self.clean_view {
+            if let Some((att_pos, att_label)) = self.active_accessory_attachment_world_pos() {
+                if let Some(pt) = self.game.cam.project(rect, att_pos) {
+                    let gold = Color32::from_rgb(255, 210, 64);
+                    let r = 6.0;
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            pt + Vec2::new(0.0, -r),
+                            pt + Vec2::new(r, 0.0),
+                            pt + Vec2::new(0.0, r),
+                            pt + Vec2::new(-r, 0.0),
+                        ],
+                        Color32::from_rgba_unmultiplied(255, 210, 64, 180),
+                        Stroke::new(1.5, gold),
+                    ));
+                    painter.text(
+                        pt + Vec2::new(9.0, -8.0),
+                        egui::Align2::LEFT_CENTER,
+                        att_label,
+                        egui::FontId::proportional(11.0),
+                        gold,
+                    );
+                }
             }
         }
         let marquee_end = ui
