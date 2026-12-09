@@ -1645,7 +1645,8 @@ impl Editor {
         self.joystick_config.enabled = rustudio_core::rustudio_settings::joystick_enabled();
         let joystick_cfg = self.joystick_config;
         let anim_split_active = self.ui.anim.anim_open && self.ui.anim.split_view;
-        let show_joystick = !driving && !anim_split_active && joystick_cfg.enabled && !rustudio_engine::touch_input::kbm_active();
+        let editing_gui = gui_drag_active() || self.is_editing_2d_gui();
+        let show_joystick = !driving && !anim_split_active && !editing_gui && joystick_cfg.enabled && !rustudio_engine::touch_input::kbm_active();
         if self.editor_joystick.update_fade(show_joystick, dt) {
             ctx.request_repaint();
         }
@@ -1653,7 +1654,7 @@ impl Editor {
         let camera_joystick_zone = (show_joystick && joystick_cfg.camera_joystick_enabled)
             .then(|| crate::editor_joystick::camera_joystick_rect(rect, &joystick_cfg))
             .filter(|r| r.is_positive());
-        if driving || over_selector || modal_open || self.editor_joystick.show_customizer {
+        if driving || editing_gui || over_selector || modal_open || self.editor_joystick.show_customizer {
             self.editor_joystick.reset();
             self.touch_look.reset();
         } else {
@@ -4376,7 +4377,64 @@ mod outline_tests {
 
 impl Editor {
     /// Returns all currently selected `GuiObject`s with their oriented screen-space boxes.
+    fn is_editing_2d_gui(&self) -> bool {
+        if !self.ui.show_gui {
+            return false;
+        }
+        self.game.doc.selection.iter().any(|&r| {
+            let Some(class) = self.game.doc.class_of(r) else {
+                return false;
+            };
+            let cs = class.as_str();
+            cs == "StarterGui"
+                || rustudio_core::doc::is_a(cs, "GuiBase2d")
+                || rustudio_core::doc::is_a(cs, "UIBase")
+        })
+    }
+
     fn selected_gui_objects_oriented(&self, viewport: Rect) -> Vec<(Ref, OrientedBox)> {
+        use std::cell::RefCell;
+        type GuiCacheKey = (u64, u64, usize, u64, [u32; 4]);
+        thread_local! {
+            static CACHE: RefCell<Option<(GuiCacheKey, Vec<(Ref, OrientedBox)>)>> = const { RefCell::new(None) };
+        }
+        let mut sel_hash = 0xcbf29ce484222325u64;
+        for &r in &self.game.doc.selection {
+            sel_hash ^= format!("{r:?}").len() as u64;
+            sel_hash = sel_hash.wrapping_mul(0x100000001b3);
+            if let Some(inst) = self.game.doc.dom.get_by_ref(r) {
+                for b in inst.name.as_bytes() {
+                    sel_hash ^= *b as u64;
+                    sel_hash = sel_hash.wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        let key: GuiCacheKey = (
+            self.game.doc.id,
+            self.game.doc.journal_end(),
+            self.game.doc.selection.len(),
+            sel_hash,
+            [
+                viewport.min.x.to_bits(),
+                viewport.min.y.to_bits(),
+                viewport.max.x.to_bits(),
+                viewport.max.y.to_bits(),
+            ],
+        );
+        if let Some(hit) = CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        }) {
+            return hit;
+        }
+        let result = self.selected_gui_objects_oriented_uncached(viewport);
+        CACHE.with(|c| *c.borrow_mut() = Some((key, result.clone())));
+        result
+    }
+
+    fn selected_gui_objects_oriented_uncached(&self, viewport: Rect) -> Vec<(Ref, OrientedBox)> {
         if self.game.is_playing() || !self.ui.show_gui || self.game.doc.selection.is_empty() {
             return Vec::new();
         }

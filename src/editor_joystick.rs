@@ -36,7 +36,7 @@ pub const MOBILE_FLY_SPEED_SCALE: f32 = 0.28;
 pub const CAMERA_JOYSTICK_BASE_RATE: f32 = 320.0;
 pub const MAX_LOOK_JUMP_PT: f32 = 160.0;
 pub const LOOK_DRAG_SLOP_PT: f32 = 3.0;
-pub const DYNAMIC_TRAIL_DOTS: usize = 7;
+pub const DYNAMIC_TRAIL_DOTS: usize = 5;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
@@ -740,38 +740,67 @@ impl EditorJoystick {
 
         if dynamic_mode {
             if active {
-                let start_r = (radius * 0.36).max(8.0);
-                let end_r = (radius * 0.42).max(10.0);
-                let max_travel = (radius * 0.72).max(1.0);
+                let end_r = (radius * 0.40).max(16.0);
                 let delta = knob_pos - origin;
                 let dist = delta.length();
-                let pull_frac = (dist / max_travel).clamp(0.0, 1.0);
-
-                painter.circle(
-                    origin,
-                    start_r,
-                    dark(0.36),
-                    Stroke::new(1.5, white(0.62)),
-                );
-
-                if pull_frac > 0.04 {
-                    for i in 1..=DYNAMIC_TRAIL_DOTS {
-                        let t = i as f32 / (DYNAMIC_TRAIL_DOTS as f32 + 1.0);
-                        let p = origin + delta * t;
-                        let dot_r = (radius * (0.048 + 0.052 * t) * pull_frac).max(1.5);
-                        let dot_alpha = 0.28 + 0.56 * t;
-                        painter.circle_filled(p, dot_r, white(dot_alpha));
+                let start_pad = end_r + (radius * 0.14).max(7.0);
+                if dist > start_pad + 4.0 {
+                    let dir = -delta / dist;
+                    let trail_len = dist - start_pad;
+                    for i in 0..DYNAMIC_TRAIL_DOTS {
+                        let frac = if DYNAMIC_TRAIL_DOTS > 1 {
+                            i as f32 / (DYNAMIC_TRAIL_DOTS as f32 - 1.0)
+                        } else {
+                            0.0
+                        };
+                        let p = knob_pos + dir * (start_pad + trail_len * frac);
+                        let dot_r = (radius * (0.072 - 0.018 * frac)).clamp(2.4, 5.2);
+                        let dot_alpha = (0.64 - 0.42 * frac).clamp(0.16, 0.72);
+                        painter.circle_filled(
+                            p,
+                            dot_r,
+                            Color32::from_rgba_unmultiplied(
+                                218,
+                                222,
+                                230,
+                                (255.0 * dot_alpha * eff_opacity * fade) as u8,
+                            ),
+                        );
                     }
                 }
 
-                painter.circle_filled(knob_pos, end_r * 1.18, white(0.18));
                 painter.circle(
                     knob_pos,
                     end_r,
-                    white(0.72),
-                    Stroke::new(2.0, white(0.95)),
+                    Color32::from_rgba_unmultiplied(
+                        38,
+                        41,
+                        46,
+                        (188.0 * eff_opacity * fade) as u8,
+                    ),
+                    Stroke::new(
+                        1.75,
+                        Color32::from_rgba_unmultiplied(
+                            20,
+                            22,
+                            26,
+                            (220.0 * eff_opacity * fade) as u8,
+                        ),
+                    ),
                 );
-                painter.circle_filled(knob_pos, end_r * 0.46, white(0.35));
+                painter.circle_stroke(
+                    knob_pos,
+                    (end_r - 2.0).max(2.0),
+                    Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(
+                            145,
+                            150,
+                            160,
+                            (72.0 * eff_opacity * fade) as u8,
+                        ),
+                    ),
+                );
             } else if customizing {
                 let idle_outer_r = (radius * 0.62).max(12.0);
                 let idle_inner_r = (radius * 0.28).max(6.0);
