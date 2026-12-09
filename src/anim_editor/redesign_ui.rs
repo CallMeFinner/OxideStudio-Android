@@ -1422,7 +1422,7 @@ impl Editor {
                     self.ui.anim.draw_scratch.grid_x.clear();
                     let eff_step_t = match self.ui.anim.grid_density {
                         0 => step_t * 2.0,
-                        2 => (step_t * 0.5).max(1.0 / fps.max(1.0)),
+                        2 => (step_t * 0.5).max(1.0 / (fps as f32).max(1.0)),
                         _ => step_t,
                     };
                     let mut t_cur = 0.0_f32;

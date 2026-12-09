@@ -1773,7 +1773,24 @@ impl Editor {
             self.warn("Select at least 2 parts to Union or Intersect");
             return;
         }
-        let main = parts[0];
+        let mut positives = Vec::new();
+        let mut negatives = Vec::new();
+        for &r in &parts {
+            if self.game.doc.class_of(r).as_deref() == Some("NegateOperation") {
+                negatives.push(r);
+            } else {
+                positives.push(r);
+            }
+        }
+        if positives.is_empty() {
+            self.warn("Select at least 1 solid part along with NegateOperation(s)");
+            return;
+        }
+        if intersect && positives.len() < 2 {
+            self.warn("Select at least 2 solid parts to Intersect");
+            return;
+        }
+        let main = positives[0];
         let parent = self
             .game
             .doc
@@ -1785,19 +1802,25 @@ impl Editor {
             Ok(v) => v,
             Err(e) => return self.error(format!("CSG failed: {e}")),
         };
-        for &r in &parts[1..] {
+        for &r in &positives[1..] {
             let (p, _) = match self.csg_part_polys(r) {
                 Ok(v) => v,
                 Err(e) => return self.error(format!("CSG failed: {e}")),
             };
-            let is_neg = self.game.doc.class_of(r).as_deref() == Some("NegateOperation");
             acc = if intersect {
                 csg::intersect(acc, p)
-            } else if is_neg {
-                csg::subtract(acc, p)
             } else {
                 csg::union(acc, p)
             };
+        }
+        if !intersect {
+            for &r in &negatives {
+                let (p, _) = match self.csg_part_polys(r) {
+                    Ok(v) => v,
+                    Err(e) => return self.error(format!("CSG failed: {e}")),
+                };
+                acc = csg::subtract(acc, p);
+            }
         }
         let tris = csg::triangles(&acc);
         if tris.is_empty() {
@@ -1816,6 +1839,25 @@ impl Editor {
         };
         let builder = self.build_csg_instance(main, class, name, &piece, child_data, false);
         let new_ref = self.game.doc.insert(parent, builder);
+        let merged_set: std::collections::HashSet<Ref> = parts.iter().copied().collect();
+        let mut joint_rebinds: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+        for inst in self.game.doc.dom.descendants() {
+            let ir = inst.referent();
+            if merged_set.contains(&ir) || ir == new_ref {
+                continue;
+            }
+            for key in ["Part0", "Part1", "Part0Internal", "Part1Internal"] {
+                let uk = rbx_dom_weak::ustr(key);
+                if let Some(Variant::Ref(target)) = inst.properties.get(&uk) {
+                    if merged_set.contains(target) {
+                        joint_rebinds.push((ir, uk, Variant::Ref(new_ref)));
+                    }
+                }
+            }
+        }
+        if !joint_rebinds.is_empty() {
+            self.game.doc.set_props("Rebind CSG joints", joint_rebinds, None);
+        }
         self.game.doc.remove(&parts);
         self.select(vec![new_ref]);
         self.info(format!("Created {name} ({} triangles)", piece.tris));

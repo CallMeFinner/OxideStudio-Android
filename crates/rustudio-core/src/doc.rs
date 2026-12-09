@@ -1866,6 +1866,23 @@ impl Document {
 
     /// Writes only the given instances as a model file.
     pub fn save_selection_to(&self, refs: &[Ref], path: &Path) -> Result<(), String> {
+        let is_lua = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lua") || e.eq_ignore_ascii_case("luau"));
+        if is_lua {
+            let top = self.top_level(refs);
+            if let Some(&r) = top.first() {
+                if let Some(inst) = self.dom.get_by_ref(r) {
+                    if matches!(inst.class.as_str(), "Script" | "LocalScript" | "ModuleScript") {
+                        let src = match inst.properties.get(&ustr("Source")) {
+                            Some(Variant::String(s)) => s.as_bytes(),
+                            _ => b"",
+                        };
+                        return write_atomic(path, src);
+                    }
+                }
+            }
+        }
         let xml = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("rbxmx"));
@@ -7402,8 +7419,18 @@ fn bisect_drop_failing_props(bin_slice: &[u8]) -> Option<(WeakDom, usize)> {
     let mut steps = 0usize;
     while let Some(group) = work.pop() {
         steps += 1;
-        if steps > 128 {
-            return Some((base_dom, bad.len()));
+        if steps > 1024 {
+            for idx in group {
+                keep[idx] = false;
+                bad.push(idx);
+            }
+            for rem in work.drain(..) {
+                for idx in rem {
+                    keep[idx] = false;
+                    bad.push(idx);
+                }
+            }
+            break;
         }
         if group.is_empty() {
             continue;

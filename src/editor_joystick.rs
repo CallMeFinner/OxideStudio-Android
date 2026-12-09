@@ -763,7 +763,7 @@ impl EditorJoystick {
                                 218,
                                 222,
                                 230,
-                                (255.0 * dot_alpha * eff_opacity * fade) as u8,
+                                (255.0 * dot_alpha * alpha).round().clamp(0.0, 255.0) as u8,
                             ),
                         );
                     }
@@ -776,7 +776,7 @@ impl EditorJoystick {
                         38,
                         41,
                         46,
-                        (188.0 * eff_opacity * fade) as u8,
+                        (188.0 * alpha).round().clamp(0.0, 255.0) as u8,
                     ),
                     Stroke::new(
                         1.75,
@@ -784,7 +784,7 @@ impl EditorJoystick {
                             20,
                             22,
                             26,
-                            (220.0 * eff_opacity * fade) as u8,
+                            (220.0 * alpha).round().clamp(0.0, 255.0) as u8,
                         ),
                     ),
                 );
@@ -797,7 +797,7 @@ impl EditorJoystick {
                             145,
                             150,
                             160,
-                            (72.0 * eff_opacity * fade) as u8,
+                            (72.0 * alpha).round().clamp(0.0, 255.0) as u8,
                         ),
                     ),
                 );
