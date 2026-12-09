@@ -2972,7 +2972,7 @@ impl Editor {
         }
 
         let script_path = crate::mcp::tree::path(&self.game.doc, r);
-        let script_bps = rustudio_engine::debugger::breakpoints_for(&script_path);
+        let script_bps = rustudio_engine::debugger::breakpoints_with_state_for(&script_path);
         let pause_snap = rustudio_engine::debugger::pause_snapshot();
         let paused_line_here = pause_snap
             .as_ref()
@@ -3011,8 +3011,9 @@ impl Editor {
                         ui.label(RichText::new(summary).monospace().small().color(pal.text_dim));
                     }
                 } else {
+                    let armed_here = script_bps.values().filter(|&&en| en).count();
                     ui.label(
-                        RichText::new(format!("● Debugger armed ({} bp)", script_bps.len()))
+                        RichText::new(format!("● Debugger armed ({} bp)", armed_here))
                             .small()
                             .color(pal.danger),
                     );
@@ -3128,14 +3129,15 @@ impl Editor {
                             rustudio_engine::debugger::toggle_breakpoint(&script_path, clicked_line);
                         }
                     }
-                    for &bp_line in &script_bps {
+                    for (&bp_line, &bp_enabled) in &script_bps {
                         if bp_line >= 1 && bp_line <= lines {
                             let cy = rect.min.y + 2.0 + (bp_line as f32 - 0.5) * line_h;
-                            ui.painter().circle_filled(
-                                egui::pos2(rect.min.x + 8.0, cy),
-                                4.5,
-                                pal.danger,
-                            );
+                            let center = egui::pos2(rect.min.x + 8.0, cy);
+                            if bp_enabled {
+                                ui.painter().circle_filled(center, 4.5, pal.danger);
+                            } else {
+                                ui.painter().circle_stroke(center, 4.5, Stroke::new(1.5, pal.danger));
+                            }
                         }
                     }
                     if let Some(pl) = paused_line_here {
@@ -3801,6 +3803,46 @@ impl Editor {
                 self.warn(format!("MicroProfiler: no script named {path} in the DataModel being shown"));
                 false
             }
+        }
+    }
+
+    /// Opens the script matching a debugger source path (handling StarterPlayer /
+    /// StarterGui / StarterPack runtime clone aliases) and scrolls to `line` (1-based).
+    pub fn open_debugger_source(&mut self, source: &str, line: Option<usize>) -> bool {
+        let norm = rustudio_engine::debugger::normalize_source(source);
+        if norm.is_empty() {
+            return false;
+        }
+        let mut exact: Option<Ref> = None;
+        let mut alias: Option<Ref> = None;
+        for inst in self.game.doc.dom.descendants() {
+            if !matches!(inst.class.as_str(), "Script" | "LocalScript" | "ModuleScript") {
+                continue;
+            }
+            let r = inst.referent();
+            let mcp_path = crate::mcp::tree::path(&self.game.doc, r);
+            let full = self.full_name(r);
+            if rustudio_engine::debugger::normalize_source(&mcp_path) == norm
+                || rustudio_engine::debugger::normalize_source(&full) == norm
+            {
+                exact = Some(r);
+                break;
+            }
+            if alias.is_none()
+                && (rustudio_engine::debugger::source_matches(source, &mcp_path)
+                    || rustudio_engine::debugger::source_matches(source, &full))
+            {
+                alias = Some(r);
+            }
+        }
+        if let Some(r) = exact.or(alias) {
+            self.open_script.push(r);
+            if let Some(l) = line.filter(|&l| l > 0) {
+                self.scripts.goto.insert(r, l);
+            }
+            true
+        } else {
+            false
         }
     }
 

@@ -961,9 +961,12 @@ impl Editor {
                     let o = self.ui.panels_open.contains("Output");
                     self.rb(ui, "terminal", "Output", "panel_output", o, a);
                     divider(ui);
-                    self.rb(ui, "point", "Breakpoints", "breakpoints", false, a);
-                    self.rb(ui, "stack-2", "Call Stack", "call_stack", false, a);
-                    self.rb(ui, "eye", "Watch", "watch", false, a);
+                    let bp_on = self.is_tool_panel_open(crate::studio_panels::studio_tools_panels::ToolPanel::Breakpoints);
+                    self.rb(ui, "point", "Breakpoints", "breakpoints", bp_on, a);
+                    let cs_on = self.is_tool_panel_open(crate::studio_panels::studio_tools_panels::ToolPanel::CallStack);
+                    self.rb(ui, "stack-2", "Call Stack", "call_stack", cs_on, a);
+                    let w_on = self.is_tool_panel_open(crate::studio_panels::studio_tools_panels::ToolPanel::Watch);
+                    self.rb(ui, "eye", "Watch", "watch", w_on, a);
                     divider(ui);
                     self.rb(ui, "chart-bar", "Analysis", "script_analysis", false, a);
                     self.rb(ui, "activity", "Script Activity", "script_activity", false, a);
@@ -2385,9 +2388,12 @@ impl Editor {
                                             let o = ed.ui.panels_open.contains("Output");
                                             ed.rail_action(ui, "terminal", "Output", "panel_output", o, a);
                                             Self::rail_divider(ui);
-                                            ed.rail_action(ui, "point", "Breakpoints", "breakpoints", false, a);
-                                            ed.rail_action(ui, "stack-2", "Call Stack", "call_stack", false, a);
-                                            ed.rail_action(ui, "eye", "Watch", "watch", false, a);
+                                            let bp_on = ed.is_tool_panel_open(crate::studio_panels::studio_tools_panels::ToolPanel::Breakpoints);
+                                            ed.rail_action(ui, "point", "Breakpoints", "breakpoints", bp_on, a);
+                                            let cs_on = ed.is_tool_panel_open(crate::studio_panels::studio_tools_panels::ToolPanel::CallStack);
+                                            ed.rail_action(ui, "stack-2", "Call Stack", "call_stack", cs_on, a);
+                                            let w_on = ed.is_tool_panel_open(crate::studio_panels::studio_tools_panels::ToolPanel::Watch);
+                                            ed.rail_action(ui, "eye", "Watch", "watch", w_on, a);
                                             ed.rail_action(ui, "chart-bar", "Analysis", "script_analysis", false, a);
                                             ed.rail_action(ui, "activity", "Script Activity", "script_activity", false, a);
                                         }
