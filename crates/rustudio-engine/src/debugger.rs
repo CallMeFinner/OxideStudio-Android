@@ -232,7 +232,7 @@ pub fn remove_breakpoint(source: &str, line: usize) -> bool {
     removed
 }
 
-pub fn set_all_breakpoints_enabled(enabled: bool) -> bool {
+pub fn set_all_breakpoints_enabled(enabled: bool) {
     let mut map = breakpoints_map().lock().unwrap_or_else(|e| e.into_inner());
     for lines in map.values_mut() {
         for flag in lines.values_mut() {
