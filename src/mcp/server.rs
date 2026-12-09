@@ -313,22 +313,39 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
         return respond(out, "404 Not Found", &[], b"not found");
     };
     if require && !token_ok(req.header("authorization"), &token) && !token_ok(url_token, &token) {
+        let mut h = vec![
+            ("Content-Type", "application/json".to_string()),
+            ("WWW-Authenticate", "Bearer".to_string()),
+        ];
+        if let Some(o) = &origin {
+            h.push(("Access-Control-Allow-Origin", o.clone()));
+        }
         return respond(
             out,
             "401 Unauthorized",
-            &[("Content-Type", "application/json".into()), ("WWW-Authenticate", "Bearer".into())],
+            &h,
             br#"{"error":"rustudio MCP: missing or wrong token (Authorization: Bearer <token>; the MCP panel in rustudio's top bar shows it)"}"#,
         );
     }
     let session = req.header("mcp-session-id").map(String::from);
     let req_proto_version = req.header("mcp-protocol-version").map(String::from);
     match req.method.as_str() {
-        "GET" => respond(out, "405 Method Not Allowed", &[("Allow", "POST, DELETE".into())], b""),
+        "GET" => {
+            let mut h = vec![("Allow", "POST, DELETE".to_string())];
+            if let Some(o) = &origin {
+                h.push(("Access-Control-Allow-Origin", o.clone()));
+            }
+            respond(out, "405 Method Not Allowed", &h, b"")
+        }
         "DELETE" => {
             if let Some(id) = session {
                 shared.lock().unwrap().clients.remove(&id);
             }
-            respond(out, "200 OK", &[], b"")
+            let mut h = Vec::new();
+            if let Some(o) = &origin {
+                h.push(("Access-Control-Allow-Origin", o.clone()));
+            }
+            respond(out, "200 OK", &h, b"")
         }
         "POST" => {
             let msg: J = match serde_json::from_slice(&req.body) {
@@ -473,7 +490,7 @@ fn instructions(info: &J) -> String {
          screenshots, and a live Team Create session when one is open. Paths are GetFullName paths (\"Workspace.Map.Door\"). \
          Writes are undoable (undo). On a live Team Create place, writes reach every collaborator and script edits become \
          drafts to commit (team_create_commit_drafts), then team_create_wait. Tool groups the person turned off fail with a \
-         message saying so. For RuANIMATOR animations, ALWAYS use anim_inspect_rig -> anim_create -> anim_playback with local joint Euler angles (rot_deg) + optional local offset (pos), never world-space CFrames via create_instance. session_info lists the other rustudio windows.",
+         message saying so. For RuANIMATOR animations, ALWAYS use anim_inspect_rig -> anim_create -> anim_playback with local joint Euler angles (rot_deg) + optional local offset (pos), never world-space CFrames via create_instance. You also have full RuANIMATOR part/rig control: anim_list_attached_parts, anim_attach_part, anim_detach_part, anim_list_parts, anim_add_part, anim_remove_part, anim_set_part_keyframe, anim_delete_part_keyframe, anim_save_part_tracks, anim_configure (IK/split/reverse/mute/focus), and anim_history (undo/redo). session_info lists the other rustudio windows.",
         info.get("pid").and_then(|p| p.as_u64()).unwrap_or(0)
     )
 }

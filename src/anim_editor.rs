@@ -10296,6 +10296,428 @@ impl Editor {
             "status": self.ui.anim.import_status,
         })
     }
+
+    /// MCP: List all parts/props attached to a rig via Motor6D or WeldConstraint.
+    pub(crate) fn mcp_anim_list_attached_parts(&self, rig_r: Ref) -> serde_json::Value {
+        let attached = self.find_attached_parts(rig_r);
+        let items: Vec<serde_json::Value> = attached
+            .into_iter()
+            .map(|(joint_r, p1_name, p0_name, kind)| {
+                let (p0_path, p1_path) = rustudio_core::body::joint_parts(&self.game.doc, joint_r)
+                    .map(|(a, b)| (crate::mcp::tree::path(&self.game.doc, a), crate::mcp::tree::path(&self.game.doc, b)))
+                    .unwrap_or_default();
+                let joint_name = self.game.doc.dom.get_by_ref(joint_r).map(|i| i.name.clone()).unwrap_or_default();
+                serde_json::json!({
+                    "joint_path": crate::mcp::tree::path(&self.game.doc, joint_r),
+                    "joint_name": joint_name,
+                    "joint_class": kind,
+                    "part0_name": p0_name,
+                    "part0_path": p0_path,
+                    "part1_name": p1_name,
+                    "part1_path": p1_path,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "rig": crate::mcp::tree::path(&self.game.doc, rig_r),
+            "count": items.len(),
+            "attached_parts": items,
+        })
+    }
+
+    /// MCP: Attach a BasePart, Model, Tool, or Accessory to a rig limb via Motor6D or WeldConstraint.
+    pub(crate) fn mcp_anim_attach_part(
+        &mut self,
+        rig_r: Ref,
+        source_ref: Ref,
+        target_part_spec: &str,
+        joint_mode: AttachJointMode,
+        offset_mode: AttachOffsetMode,
+        reparent_into_rig: bool,
+        auto_weld_model: bool,
+    ) -> Result<serde_json::Value, String> {
+        let target_part = crate::mcp::tree::resolve(&self.game.doc, target_part_spec)
+            .ok()
+            .filter(|&r| self.game.doc.exists(r))
+            .or_else(|| {
+                self.game.doc.subtree(rig_r).into_iter().find(|&r| {
+                    self.game.doc.dom.get_by_ref(r).is_some_and(|i| {
+                        i.name.eq_ignore_ascii_case(target_part_spec)
+                            && rustudio_core::doc::is_a(i.class.as_str(), "BasePart")
+                    })
+                })
+            })
+            .ok_or_else(|| format!("Target limb/part not found on rig: {target_part_spec}"))?;
+        let joint_r = self.attach_part_to_rig(
+            rig_r,
+            source_ref,
+            target_part,
+            joint_mode,
+            offset_mode,
+            reparent_into_rig,
+            auto_weld_model,
+        )?;
+        Ok(serde_json::json!({
+            "attached": true,
+            "rig": crate::mcp::tree::path(&self.game.doc, rig_r),
+            "source": crate::mcp::tree::path(&self.game.doc, source_ref),
+            "target_part": crate::mcp::tree::path(&self.game.doc, target_part),
+            "joint_path": crate::mcp::tree::path(&self.game.doc, joint_r),
+            "joint_mode": match joint_mode { AttachJointMode::Motor6D => "motor6d", AttachJointMode::WeldConstraint => "weld" },
+        }))
+    }
+
+    /// MCP: Detach one attached part (by joint or part path/name) or all attached parts from a rig.
+    pub(crate) fn mcp_anim_detach_part(
+        &mut self,
+        rig_r: Ref,
+        joint_spec: Option<&str>,
+        part_spec: Option<&str>,
+        detach_all: bool,
+        reparent_to_workspace: bool,
+    ) -> Result<serde_json::Value, String> {
+        let attached = self.find_attached_parts(rig_r);
+        let mut to_detach: Vec<(Ref, String, String)> = Vec::new();
+        if detach_all {
+            for (jr, p1_name, p0_name, _) in attached {
+                to_detach.push((jr, p1_name, p0_name));
+            }
+        } else if let Some(js) = joint_spec {
+            let resolved = crate::mcp::tree::resolve(&self.game.doc, js).ok();
+            for (jr, p1_name, p0_name, _) in attached {
+                let jname = self.game.doc.dom.get_by_ref(jr).map(|i| i.name.as_str()).unwrap_or("");
+                if resolved == Some(jr) || jname.eq_ignore_ascii_case(js) {
+                    to_detach.push((jr, p1_name, p0_name));
+                }
+            }
+        } else if let Some(ps) = part_spec {
+            let resolved = crate::mcp::tree::resolve(&self.game.doc, ps).ok();
+            for (jr, p1_name, p0_name, _) in attached {
+                let p1_ref = rustudio_core::body::joint_parts(&self.game.doc, jr).map(|(_, b)| b);
+                let matches_ref = resolved.is_some() && (resolved == p1_ref || p1_ref.is_some_and(|p1| resolved.is_some_and(|rr| self.game.doc.is_ancestor(rr, p1))));
+                if matches_ref || p1_name.eq_ignore_ascii_case(ps) {
+                    to_detach.push((jr, p1_name, p0_name));
+                }
+            }
+        } else {
+            return Err("Provide `joint`, `part`, or `all`: true".into());
+        }
+        if to_detach.is_empty() && !detach_all {
+            return Err("No matching attached part found on rig.".into());
+        }
+        let mut detached = Vec::with_capacity(to_detach.len());
+        for (jr, p1_name, p0_name) in to_detach {
+            let jpath = crate::mcp::tree::path(&self.game.doc, jr);
+            self.detach_attached_part(rig_r, jr, reparent_to_workspace);
+            detached.push(serde_json::json!({
+                "joint_path": jpath,
+                "part": p1_name,
+                "from_limb": p0_name,
+            }));
+        }
+        Ok(serde_json::json!({
+            "rig": crate::mcp::tree::path(&self.game.doc, rig_r),
+            "detached_count": detached.len(),
+            "reparented_to_workspace": reparent_to_workspace,
+            "detached": detached,
+        }))
+    }
+
+    /// MCP: List all extra standalone parts tracked in RuANIMATOR, their property keyframes, and attached parts.
+    pub(crate) fn mcp_anim_list_parts(&self, rig_r: Option<Ref>) -> serde_json::Value {
+        let extra: Vec<serde_json::Value> = self
+            .ui
+            .anim
+            .extra_part_refs
+            .iter()
+            .copied()
+            .filter(|&r| self.game.doc.exists(r))
+            .map(|r| {
+                let name = self.game.doc.dom.get_by_ref(r).map(|i| i.name.clone()).unwrap_or_default();
+                let class = self.game.doc.class_of(r).unwrap_or_default();
+                serde_json::json!({
+                    "path": crate::mcp::tree::path(&self.game.doc, r),
+                    "name": name,
+                    "class": class,
+                    "muted": self.ui.anim.muted_joints.contains(&name),
+                })
+            })
+            .collect();
+        let keyframes: Vec<serde_json::Value> = self
+            .ui
+            .anim
+            .part_keyframes
+            .iter()
+            .filter(|k| self.game.doc.exists(k.target))
+            .map(|k| {
+                serde_json::json!({
+                    "part": crate::mcp::tree::path(&self.game.doc, k.target),
+                    "time": k.time,
+                    "size": k.size.map(|v| [v.x, v.y, v.z]),
+                    "transparency": k.transparency,
+                    "color": k.color,
+                    "easing_style": k.easing_style.label(),
+                    "easing_direction": k.easing_dir.label(),
+                })
+            })
+            .collect();
+        let attached = rig_r
+            .or(self.ui.anim.rig_ref)
+            .filter(|&r| self.game.doc.exists(r))
+            .map(|r| self.mcp_anim_list_attached_parts(r)["attached_parts"].clone())
+            .unwrap_or_else(|| serde_json::json!([]));
+        serde_json::json!({
+            "extra_parts": extra,
+            "part_keyframes": keyframes,
+            "attached_parts": attached,
+            "muted_joints": self.ui.anim.muted_joints.iter().cloned().collect::<Vec<_>>(),
+        })
+    }
+
+    /// MCP: Add standalone BasePart/Model refs to RuANIMATOR extra part tracks.
+    pub(crate) fn mcp_anim_add_parts(&mut self, part_refs: &[Ref]) -> serde_json::Value {
+        let rig_r = self.ui.anim.rig_ref;
+        let mut added = Vec::new();
+        for &r in part_refs {
+            if !self.game.doc.exists(r) {
+                continue;
+            }
+            if rig_r.is_some_and(|rr| r == rr || self.game.doc.is_ancestor(rr, r)) {
+                continue;
+            }
+            let is_part_or_model = self.game.doc.class_of(r).is_some_and(|c| {
+                rustudio_core::doc::is_a(&c, "BasePart") || c == "Model"
+            });
+            if !is_part_or_model {
+                continue;
+            }
+            if !self.ui.anim.extra_part_refs.contains(&r) {
+                self.ui.anim.extra_part_refs.push(r);
+            }
+            self.snapshot_part_rest_if_missing(r);
+            added.push(crate::mcp::tree::path(&self.game.doc, r));
+        }
+        if !added.is_empty() {
+            self.ui.anim.cached_joints = None;
+            self.ui.anim.cached_tree = None;
+        }
+        serde_json::json!({
+            "added_count": added.len(),
+            "added": added,
+            "total_extra_parts": self.ui.anim.extra_part_refs.len(),
+        })
+    }
+
+    /// MCP: Remove one or all standalone parts from RuANIMATOR extra part tracks.
+    pub(crate) fn mcp_anim_remove_parts(
+        &mut self,
+        target: Option<Ref>,
+        remove_all: bool,
+        restore_rest: bool,
+        clear_keyframes: bool,
+    ) -> serde_json::Value {
+        let targets: Vec<Ref> = if remove_all {
+            self.ui.anim.extra_part_refs.clone()
+        } else {
+            target.into_iter().collect()
+        };
+        let mut removed = Vec::new();
+        for r in targets {
+            let had = self.ui.anim.extra_part_refs.iter().any(|&x| x == r);
+            self.ui.anim.extra_part_refs.retain(|&x| x != r);
+            if clear_keyframes {
+                self.ui.anim.part_keyframes.retain(|k| k.target != r);
+            }
+            if restore_rest && self.game.doc.exists(r) {
+                if let Some(pos) = self.ui.anim.saved_part_cframes.iter().position(|(pr, _)| *pr == r) {
+                    let (_, cf) = self.ui.anim.saved_part_cframes.remove(pos);
+                    self.game.doc.set_prop_live(r, ustr("CFrame"), Variant::CFrame(cf));
+                }
+                if let Some(pos) = self.ui.anim.saved_part_props.iter().position(|p| p.part_ref == r) {
+                    let rest = self.ui.anim.saved_part_props.remove(pos);
+                    if let Some(sz) = rest.size {
+                        self.game.doc.set_prop_live(r, ustr("Size"), Variant::Vector3(sz));
+                    }
+                    if let Some(tr) = rest.transparency {
+                        self.game.doc.set_prop_live(r, ustr("Transparency"), Variant::Float32(tr));
+                    }
+                    if let Some(col) = rest.color {
+                        self.game.doc.set_prop_live(r, ustr("Color"), Variant::Color3(col));
+                    }
+                }
+            }
+            if had || clear_keyframes {
+                removed.push(crate::mcp::tree::path(&self.game.doc, r));
+            }
+        }
+        self.ui.anim.cached_joints = None;
+        self.ui.anim.cached_tree = None;
+        serde_json::json!({
+            "removed_count": removed.len(),
+            "removed": removed,
+            "remaining_extra_parts": self.ui.anim.extra_part_refs.len(),
+        })
+    }
+
+    /// MCP: Upsert a RuANIMATOR part property keyframe (Size, Transparency, Color, Easing) and apply live preview.
+    pub(crate) fn mcp_anim_set_part_keyframe(
+        &mut self,
+        target: Ref,
+        time: f32,
+        size: Option<[f32; 3]>,
+        transparency: Option<f32>,
+        color: Option<[f32; 3]>,
+        easing_style: Option<u32>,
+        easing_dir: Option<u32>,
+    ) -> Result<serde_json::Value, String> {
+        if !self.game.doc.exists(target) {
+            return Err("Target part does not exist.".into());
+        }
+        if self.ui.anim.rig_ref.is_none_or(|rr| target != rr && !self.game.doc.is_ancestor(rr, target))
+            && !self.ui.anim.extra_part_refs.contains(&target)
+        {
+            self.ui.anim.extra_part_refs.push(target);
+            self.ui.anim.cached_joints = None;
+            self.ui.anim.cached_tree = None;
+        }
+        self.snapshot_part_rest_if_missing(target);
+        if let Some(code) = easing_style {
+            self.ui.anim.part_prop_easing_style = match code {
+                0 => PoseEasingStyle::Linear,
+                1 => PoseEasingStyle::Constant,
+                2 => PoseEasingStyle::Elastic,
+                3 => PoseEasingStyle::Cubic,
+                4 => PoseEasingStyle::Bounce,
+                5 => PoseEasingStyle::CubicV2,
+                _ => PoseEasingStyle::Linear,
+            };
+        }
+        if let Some(code) = easing_dir {
+            self.ui.anim.part_prop_easing_dir = match code {
+                0 => PoseEasingDirection::In,
+                1 => PoseEasingDirection::Out,
+                _ => PoseEasingDirection::InOut,
+            };
+        }
+        let t = time.max(0.0);
+        self.upsert_part_prop_keyframe(
+            target,
+            t,
+            size.map(|v| Vec3::new(v[0], v[1], v[2])),
+            transparency.map(|v| v.clamp(0.0, 1.0)),
+            color.map(|c| [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]),
+        );
+        self.ui.anim.time = t;
+        self.apply_part_property_tracks();
+        Ok(serde_json::json!({
+            "part": crate::mcp::tree::path(&self.game.doc, target),
+            "time": t,
+            "size": size,
+            "transparency": transparency,
+            "color": color,
+            "total_part_keyframes": self.ui.anim.part_keyframes.len(),
+        }))
+    }
+
+    /// MCP: Delete part property keyframe(s) for a target part.
+    pub(crate) fn mcp_anim_delete_part_keyframe(
+        &mut self,
+        target: Ref,
+        time: Option<f32>,
+        delete_all: bool,
+    ) -> serde_json::Value {
+        let before = self.ui.anim.part_keyframes.len();
+        if delete_all {
+            self.ui.anim.part_keyframes.retain(|k| k.target != target);
+        } else if let Some(t) = time {
+            self.ui.anim.part_keyframes.retain(|k| !(k.target == target && (k.time - t).abs() < 0.01));
+        }
+        let removed = before.saturating_sub(self.ui.anim.part_keyframes.len());
+        self.apply_part_property_tracks();
+        serde_json::json!({
+            "part": crate::mcp::tree::path(&self.game.doc, target),
+            "deleted_count": removed,
+            "remaining_part_keyframes": self.ui.anim.part_keyframes.len(),
+        })
+    }
+
+    /// MCP: Save current part property tracks into rig.AnimSaves.<clip>_PartTrack.
+    pub(crate) fn mcp_anim_save_part_tracks(&mut self, rig_r: Ref, clip_r: Ref) -> serde_json::Value {
+        self.save_part_track_folder(rig_r, clip_r);
+        let saved_path = self.game.doc.selection.first().copied().map(|r| crate::mcp::tree::path(&self.game.doc, r));
+        serde_json::json!({
+            "saved": true,
+            "folder_path": saved_path,
+            "keyframe_count": self.ui.anim.part_keyframes.len(),
+        })
+    }
+
+    /// MCP: Configure RuANIMATOR editor state (open, split_view, ik_mode, reverse, mute/unmute joints, focus).
+    pub(crate) fn mcp_anim_configure(
+        &mut self,
+        open: Option<bool>,
+        split_view: Option<bool>,
+        ik_mode: Option<bool>,
+        reverse: Option<bool>,
+        mute_joints: &[String],
+        unmute_joints: &[String],
+        focus_target: bool,
+    ) -> serde_json::Value {
+        if let Some(o) = open {
+            if o {
+                self.ui.anim.anim_open = true;
+                self.ui.anim.focus_next = Some(AvatarToolPanel::AnimEditor);
+            } else {
+                self.stop_anim_preview();
+                self.ui.anim.anim_open = false;
+            }
+        }
+        if let Some(sv) = split_view {
+            self.ui.anim.split_view = sv;
+        }
+        if let Some(ik) = ik_mode {
+            self.ui.anim.ik_mode = ik;
+        }
+        if let Some(rev) = reverse {
+            self.ui.anim.play_reverse = rev;
+        }
+        for j in mute_joints {
+            self.ui.anim.muted_joints.insert(j.clone());
+        }
+        for j in unmute_joints {
+            self.ui.anim.muted_joints.remove(j);
+        }
+        if !mute_joints.is_empty() || !unmute_joints.is_empty() {
+            if let (Some(rr), Some(cr)) = (self.ui.anim.rig_ref, self.ui.anim.clip_ref) {
+                if self.game.doc.exists(rr) && self.game.doc.exists(cr) {
+                    self.apply_live_pose(rr, cr);
+                }
+            }
+        }
+        if focus_target {
+            self.focus_anim_target();
+        }
+        serde_json::json!({
+            "open": self.ui.anim.anim_open,
+            "split_view": self.ui.anim.split_view,
+            "ik_mode": self.ui.anim.ik_mode,
+            "reverse": self.ui.anim.play_reverse,
+            "muted_joints": self.ui.anim.muted_joints.iter().cloned().collect::<Vec<_>>(),
+            "can_undo": self.can_anim_undo(),
+            "can_redo": self.can_anim_redo(),
+        })
+    }
+
+    /// MCP: Run RuANIMATOR dedicated undo or redo.
+    pub(crate) fn mcp_anim_history(&mut self, undo: bool) -> serde_json::Value {
+        let applied = if undo { self.anim_undo() } else { self.anim_redo() };
+        serde_json::json!({
+            "action": if undo { "undo" } else { "redo" },
+            "applied": applied,
+            "can_undo": self.can_anim_undo(),
+            "can_redo": self.can_anim_redo(),
+        })
+    }
 }
 impl Editor {
     fn snapshot_part_rest_if_missing(&mut self, part_r: Ref) {

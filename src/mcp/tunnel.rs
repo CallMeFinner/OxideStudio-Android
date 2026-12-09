@@ -14,6 +14,7 @@ const RELAY_BACKOFF_SECS: [u64; 4] = [5, 10, 30, 60];
 const HEALTH_PROBE_INTERVAL: Duration = Duration::from_secs(45);
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_CONSECUTIVE_CONNECT_FAILURES: usize = 3;
+const MAX_CONSECUTIVE_PROBE_FAILURES: usize = 2;
 
 #[derive(Clone, Debug, Default)]
 pub struct TunnelState {
@@ -330,6 +331,7 @@ fn run_tunnel(
         }
 
         let mut last_probe = Instant::now();
+        let mut probe_failures = 0usize;
         while !stop.load(Ordering::Relaxed) && !gen_stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(500));
             if stop.load(Ordering::Relaxed) || gen_stop.load(Ordering::Relaxed) {
@@ -337,9 +339,14 @@ fn run_tunnel(
             }
             if last_probe.elapsed() >= HEALTH_PROBE_INTERVAL {
                 last_probe = Instant::now();
-                if !probe_tunnel_health(&url) {
-                    gen_stop.store(true, Ordering::Relaxed);
-                    break;
+                if probe_tunnel_health(&url) {
+                    probe_failures = 0;
+                } else {
+                    probe_failures += 1;
+                    if probe_failures >= MAX_CONSECUTIVE_PROBE_FAILURES {
+                        gen_stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
                 }
             }
         }
@@ -497,6 +504,7 @@ fn spawn_unregister(cfg: RelayConfig) {
 fn register_tunnel() -> Result<(String, u16, String, usize), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(12)))
+        .http_status_as_error(false)
         .build()
         .into();
     let mut last_err = String::new();
@@ -506,10 +514,18 @@ fn register_tunnel() -> Result<(String, u16, String, usize), String> {
     ] {
         match agent.get(endpoint).call() {
             Ok(mut resp) => {
-                let body: serde_json::Value = resp
-                    .body_mut()
-                    .read_json()
-                    .map_err(|e| format!("Invalid tunnel response: {e}"))?;
+                let status = resp.status().as_u16();
+                if !(200..300).contains(&status) {
+                    last_err = format!("{endpoint}: HTTP {status}");
+                    continue;
+                }
+                let body: serde_json::Value = match resp.body_mut().read_json() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        last_err = format!("{endpoint}: invalid JSON ({e})");
+                        continue;
+                    }
+                };
                 let url = body
                     .get("url")
                     .and_then(|v| v.as_str())
@@ -537,8 +553,8 @@ fn register_tunnel() -> Result<(String, u16, String, usize), String> {
 fn bridge_once(
     mut remote: TcpStream,
     local_port: u16,
-    stop: &AtomicBool,
-    gen_stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
+    gen_stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
     use std::io::{Read, Write};
     let _ = remote.set_read_timeout(Some(Duration::from_millis(500)));
@@ -554,22 +570,58 @@ fn bridge_once(
             Err(e) => return Err(e),
         }
     };
-    let _ = remote.set_read_timeout(None);
+    let _ = remote.set_read_timeout(Some(Duration::from_secs(1)));
     let mut local = TcpStream::connect(("127.0.0.1", local_port))?;
     let _ = local.set_nodelay(true);
+    let _ = local.set_read_timeout(Some(Duration::from_secs(1)));
     local.write_all(&first[..first_n])?;
     let mut r_in = remote.try_clone()?;
     let mut l_out = local.try_clone()?;
     let mut l_in = local;
     let mut r_out = remote;
+    let done = Arc::new(AtomicBool::new(false));
+    let done_t = done.clone();
+    let stop_t = stop.clone();
+    let gen_t = gen_stop.clone();
     let t = thread::spawn(move || {
-        let _ = io::copy(&mut r_in, &mut l_out);
+        copy_interruptible(&mut r_in, &mut l_out, &stop_t, &gen_t, &done_t);
+        done_t.store(true, Ordering::Relaxed);
         let _ = l_out.shutdown(std::net::Shutdown::Write);
     });
-    if !stop.load(Ordering::Relaxed) && !gen_stop.load(Ordering::Relaxed) {
-        let _ = io::copy(&mut l_in, &mut r_out);
-        let _ = r_out.shutdown(std::net::Shutdown::Write);
-    }
+    copy_interruptible(&mut l_in, &mut r_out, stop, gen_stop, &done);
+    done.store(true, Ordering::Relaxed);
+    let _ = r_out.shutdown(std::net::Shutdown::Write);
     let _ = t.join();
     Ok(())
+}
+
+fn copy_interruptible(
+    reader: &mut TcpStream,
+    writer: &mut TcpStream,
+    stop: &AtomicBool,
+    gen_stop: &AtomicBool,
+    peer_done: &AtomicBool,
+) {
+    use std::io::{Read, Write};
+    let mut buf = [0u8; 8192];
+    loop {
+        if stop.load(Ordering::Relaxed)
+            || gen_stop.load(Ordering::Relaxed)
+            || peer_done.load(Ordering::Relaxed)
+        {
+            break;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if writer.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+                continue;
+            }
+            Err(_) => break,
+        }
+    }
 }
