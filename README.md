@@ -45,7 +45,7 @@ editor for your Roblox places in your pocket.
 ## Download and install
 
 Prebuilt APKs are available on the
-[Releases page](https://github.com/CallMeFinner/Rustudio-android/releases).
+[Releases page](https://github.com/CallMeFinner/OxideStudio-Android/releases).
 The universal APK carries `arm64-v8a` (64-bit phones and tablets),
 `armeabi-v7a` (32-bit ARM devices), `x86_64` (emulators and Chromebooks) and
 `x86` (32-bit x86 emulators and devices); Android installs the best match for
