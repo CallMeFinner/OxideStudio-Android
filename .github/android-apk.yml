@@ -424,20 +424,12 @@ jobs:
           KS_ARGS=()
           if [ -n "${SIGNING_PEM:-}" ]; then
             printf '%s\n' "$SIGNING_PEM" > /tmp/signing.pem
-            # Fail early with a clear message if the secret is not a usable PEM
-            # (needs BOTH a certificate and an unencrypted private key, with real newlines).
-            if ! grep -q -- "-----BEGIN CERTIFICATE-----" /tmp/signing.pem; then
-              echo "::error::ANDROID_SIGNING_PEM has no certificate block (or newlines were lost when the secret was saved)"
-              exit 1
-            fi
-            if grep -q -- "-----BEGIN ENCRYPTED PRIVATE KEY-----" /tmp/signing.pem; then
-              echo "::error::ANDROID_SIGNING_PEM contains an encrypted private key; export it unencrypted (openssl pkcs12 -nodes)"
-              exit 1
-            fi
-            if ! grep -qE -- "-----BEGIN (RSA |EC )?PRIVATE KEY-----" /tmp/signing.pem; then
-              echo "::error::ANDROID_SIGNING_PEM has no private key block (or newlines were lost when the secret was saved)"
-              exit 1
-            fi
+            # Fail early if the secret is not a usable PEM: it needs BOTH a certificate and an
+            # unencrypted private key, each on its own lines. Prints only line count + marker names.
+            echo "PEM lines: $(wc -l < /tmp/signing.pem)"
+            echo "PEM markers found:"; grep -o -- "-----[A-Z ]*-----" /tmp/signing.pem || true
+            openssl x509 -in /tmp/signing.pem -noout || { echo "::error::ANDROID_SIGNING_PEM: no readable certificate (newlines lost?)"; exit 1; }
+            openssl pkey -in /tmp/signing.pem -noout || { echo "::error::ANDROID_SIGNING_PEM: no readable unencrypted private key (newlines lost, or key is encrypted?)"; exit 1; }
             openssl pkcs12 -export -in /tmp/signing.pem -inkey /tmp/signing.pem \
               -out /tmp/signing.p12 -name rustudio -passout pass:rustudio_ci
             KS_ARGS=(--ks /tmp/signing.p12 --ks-type PKCS12 --ks-pass pass:rustudio_ci --key-pass pass:rustudio_ci)
