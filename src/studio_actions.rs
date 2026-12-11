@@ -887,7 +887,7 @@ impl Editor {
                             Err(e) => self.error(format!("Could not read diagnostic log: {e}")),
                         }
                     } else {
-                        self.info("Logs are stored in Android/data/com.logosforgestudios.rustudio/cache/rustudio/logs");
+                        self.info("Logs are stored in Android/data/com.oxidestudio.app/cache/rustudio/logs");
                     }
                 }
                 #[cfg(not(target_os = "android"))]
