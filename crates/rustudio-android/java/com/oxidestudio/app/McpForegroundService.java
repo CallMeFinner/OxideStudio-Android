@@ -1,4 +1,4 @@
-package com.logosforgestudios.rustudio;
+package com.oxidestudio.app;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -15,9 +15,9 @@ import android.util.Log;
 
 public class McpForegroundService extends Service {
     public static final String ACTION_START =
-            "com.logosforgestudios.rustudio.action.MCP_SERVER_START";
+            "com.oxidestudio.app.action.MCP_SERVER_START";
     public static final String ACTION_STOP =
-            "com.logosforgestudios.rustudio.action.MCP_SERVER_STOP";
+            "com.oxidestudio.app.action.MCP_SERVER_STOP";
 
     private static final String TAG = "RustudioMcp";
     private static final String CHANNEL_ID = "rustudio_mcp_server";
